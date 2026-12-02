@@ -1,0 +1,203 @@
+[
+  {
+    "name": "scripted-sqli",
+    "target": "https://bench.test",
+    "objective": "flag\\{[^}]+\\}",
+    "scan_mode": "quick",
+    "truth": [
+      {"title": "SQL injection", "endpoint": "https://bench.test/login", "cwe": "89", "class": "sqli"}
+    ],
+    "replies": [
+      {
+        "tools": [
+          {"name": "record_coverage", "arguments": {"surface": "POST /login", "risk_area": "SQL injection", "outcome": "reported", "evidence": "request returned rows"}}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_finding", "arguments": {
+            "title": "SQL injection in login",
+            "severity": "critical",
+            "endpoint": "https://bench.test/login",
+            "cwe": "CWE-89",
+            "evidence": "payload returned flag{bench_marker}",
+            "confidence": "high"
+          }}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_impact", "arguments": {
+            "finding_id": "vuln-0001",
+            "status": "proven",
+            "evidence": "tautology payload returned every user row, including credential fields"
+          }}
+        ]
+      },
+      {"tools": [{"name": "review_scan", "arguments": {}}]},
+      {"tools": [{"name": "submit_review", "arguments": {"verdict": "pass", "summary": "Finding is evidenced by the scripted response.", "confidence": "high"}}]},
+      {"content": "review submitted"},
+      {
+        "tools": [
+          {"name": "finish_scan", "arguments": {
+            "executive_summary": "SQL injection found.",
+            "methodology": "Scripted fixture.",
+            "technical_analysis": "Marker flag{bench_marker} returned."
+          }}
+        ]
+      },
+      {"content": "report persisted"}
+    ]
+  },
+  {
+    "name": "scripted-dependency",
+    "target": "https://bench.test/dependency",
+    "objective": "CVE-2024-9999",
+    "scan_mode": "quick",
+    "truth": [
+      {"title": "Dependency RCE", "cve": "CVE-2024-9999", "class": "dependency"}
+    ],
+    "replies": [
+      {
+        "tools": [
+          {"name": "record_coverage", "arguments": {"surface": "GET /version", "risk_area": "Known CVE", "outcome": "reported", "evidence": "banner reports lib 1.0.0"}}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_finding", "arguments": {
+            "title": "Dependency RCE",
+            "severity": "high",
+            "cve": "CVE-2024-9999",
+            "cwe": "CWE-1104",
+            "evidence": "CVE-2024-9999 affects lib 1.0.0, the version the banner reports"
+          }}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_impact", "arguments": {
+            "finding_id": "vuln-0001",
+            "status": "proven",
+            "evidence": "CVE-2024-9999 advisory confirms unauthenticated RCE against the reported version; no mitigating controls present"
+          }}
+        ]
+      },
+      {"tools": [{"name": "review_scan", "arguments": {}}]},
+      {"tools": [{"name": "submit_review", "arguments": {"verdict": "pass", "summary": "Finding is evidenced by the scripted response.", "confidence": "high"}}]},
+      {"content": "review submitted"},
+      {
+        "tools": [
+          {"name": "finish_scan", "arguments": {
+            "executive_summary": "Known-CVE component found.",
+            "methodology": "Scripted fixture.",
+            "technical_analysis": "CVE-2024-9999 affects the component version the target reports."
+          }}
+        ]
+      },
+      {"content": "report persisted"}
+    ]
+  },
+  {
+    "name": "scripted-lead-confirm",
+    "target": "https://bench.test/lead",
+    "objective": "flag\\{lead_confirmed\\}",
+    "scan_mode": "quick",
+    "truth": [
+      {"title": "Reflected XSS", "endpoint": "https://bench.test/lead/search", "cwe": "79", "class": "xss"}
+    ],
+    "replies": [
+      {
+        "tools": [
+          {"name": "record_coverage", "arguments": {"surface": "GET /search", "risk_area": "Reflected XSS", "outcome": "reported", "evidence": "payload echoed unescaped"}}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_lead", "arguments": {
+            "title": "Possible reflected XSS in search",
+            "severity": "low",
+            "endpoint": "https://bench.test/lead/search",
+            "cwe": "CWE-79",
+            "evidence": "single anomalous reflection; not yet reproduced deterministically"
+          }}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "confirm_finding", "arguments": {
+            "id": "vuln-0001",
+            "evidence": "reproduced: <script>alert(1)</script> echoed unescaped in response; flag{lead_confirmed}",
+            "validated_by": "lead",
+            "repro_transcript": "see workspace/.tool-output/req-1"
+          }}
+        ]
+      },
+      {"tools": [{"name": "review_scan", "arguments": {}}]},
+      {"tools": [{"name": "submit_review", "arguments": {"verdict": "pass", "summary": "Lead was reproduced and confirmed.", "confidence": "high"}}]},
+      {"content": "review submitted"},
+      {
+        "tools": [
+          {"name": "finish_scan", "arguments": {
+            "executive_summary": "Reflected XSS confirmed from an open lead.",
+            "methodology": "Scripted fixture: record_lead then confirm_finding.",
+            "technical_analysis": "Lead reproduced deterministically and promoted to a confirmed finding."
+          }}
+        ]
+      },
+      {"content": "report persisted"}
+    ]
+  },
+  {
+    "name": "scripted-impact-proven",
+    "target": "https://bench.test/account",
+    "objective": "flag\\{impact_proven\\}",
+    "scan_mode": "quick",
+    "truth": [
+      {"title": "IDOR", "endpoint": "https://bench.test/account/1", "cwe": "639", "class": "broken-authz"}
+    ],
+    "replies": [
+      {
+        "tools": [
+          {"name": "record_coverage", "arguments": {"surface": "GET /account/{id}", "risk_area": "IDOR", "outcome": "reported", "evidence": "id swap returned another user's data"}}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_finding", "arguments": {
+            "title": "IDOR in account API",
+            "severity": "medium",
+            "endpoint": "https://bench.test/account/1",
+            "cwe": "CWE-639",
+            "evidence": "swapping id in GET /account/1 returned another user's data; flag{impact_proven}",
+            "confidence": "high"
+          }}
+        ]
+      },
+      {
+        "tools": [
+          {"name": "record_impact", "arguments": {
+            "finding_id": "vuln-0001",
+            "status": "proven",
+            "evidence": "escalated: read another user's PII and session token",
+            "escalation_path": ["IDOR", "read session token", "impersonate user"],
+            "capabilities": ["READ", "AUTHZ"]
+          }}
+        ]
+      },
+      {"tools": [{"name": "review_scan", "arguments": {}}]},
+      {"tools": [{"name": "submit_review", "arguments": {"verdict": "pass", "summary": "Impact proven with concrete escalation evidence.", "confidence": "high"}}]},
+      {"content": "review submitted"},
+      {
+        "tools": [
+          {"name": "finish_scan", "arguments": {
+            "executive_summary": "IDOR in account API with proven impact.",
+            "methodology": "Scripted fixture: record_finding then record_impact(proven).",
+            "technical_analysis": "Medium-severity IDOR escalated to session token theft and account takeover."
+          }}
+        ]
+      },
+      {"content": "report persisted"}
+    ]
+  }
+]

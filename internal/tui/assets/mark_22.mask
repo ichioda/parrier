@@ -1,0 +1,9 @@
+rr                  ww
+ rrrr            wwww
+    rrrr   r  wwwww
+      rrrr rrwwww
+     rrrrrrrrrrrrr
+       wwwrrr
+    wwwww  rr
+  wwww     r
+wwww

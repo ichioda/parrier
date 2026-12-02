@@ -1,0 +1,22 @@
+# Parrier sandbox image: a base image supplied at build time (BASE_IMAGE) plus
+# the SecLists wordlists at /usr/share/seclists, so a bare ffuf or dirsearch run
+# has content-discovery lists to read.
+#
+# `./parrier.sh build` or `./parrier.ps1 build` builds it as
+# parrier-sandbox:local. Parrier probes for that exact tag and uses it in place
+# of the published image when present; the Android lab image builds on top of it.
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG SECLISTS_VERSION=2026.2
+USER root
+RUN mkdir -p /usr/share/seclists \
+ && curl -fsSL --retry 5 \
+        "https://github.com/danielmiessler/SecLists/archive/refs/tags/${SECLISTS_VERSION}.tar.gz" \
+    | tar -xz --strip-components=1 -C /usr/share/seclists \
+ && test -s /usr/share/seclists/Discovery/Web-Content/common.txt \
+ && ln -sfn /usr/share/seclists /usr/share/wordlists
+
+USER pentester
+WORKDIR /workspace

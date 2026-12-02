@@ -1,0 +1,7 @@
+# Deterministic checkouts everywhere: LF in the repo, LF on disk, whatever
+# the client's core.autocrlf says. Fixtures are compared byte-by-byte.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gob binary
+*.exe binary

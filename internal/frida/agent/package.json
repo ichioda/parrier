@@ -1,0 +1,8 @@
+{
+  "name": "parrier-frida-agent",
+  "private": true,
+  "dependencies": {
+    "frida-java-bridge": "^7.0.13",
+    "frida-objc-bridge": "^8.0.6"
+  }
+}

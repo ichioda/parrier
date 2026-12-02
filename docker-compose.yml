@@ -1,0 +1,220 @@
+# Parrier is a container-only runtime. The host runs `docker compose`; the
+# operator's binary never executes on the host.
+#
+# Security boundary: Parrier has no Docker socket. Sandbox work is requested
+# through docker-proxy, which mounts the socket and permits only the API calls
+# in its allowlist. Start the stack with parrier.sh or parrier.ps1 so the host
+# directories below are exported.
+name: parrier
+
+networks:
+  control:
+    name: parrier-control
+    internal: true # docker-proxy and parrier only; no route out
+  egress:
+    name: parrier-egress # parrier reaches model providers and target HTTP
+  sandbox-egress:
+    name: parrier-sandbox-egress # sandbox containers, created through docker-proxy
+
+volumes:
+  parrier-home: # API keys, proxy pool: survives image updates
+  parrier-gocache: # dev loop only: Go module and build cache
+
+services:
+  docker-proxy:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: docker-proxy
+    image: parrier-docker-proxy:local
+    networks: [control]
+    volumes:
+      # The only socket mount in the stack. The proxy rejects everything outside
+      # its allowlist before the request reaches the daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${PARRIER_HOST_RUNS_DIR}
+        target: /runs
+        read_only: true
+      - type: bind # read-only so a symlinked target cannot be written through
+        source: ${PARRIER_HOST_TARGETS_DIR}
+        target: /targets
+        read_only: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PARRIER_PROXY_UPSTREAM: unix:///var/run/docker.sock
+      PARRIER_PROXY_LISTEN: ":2375"
+      # The exact image references the proxy may create or pull. The SecLists
+      # and lab tags are always allowed; the stock sandbox can be replaced from
+      # the host env.
+      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-parrier/parrier-sandbox:0.1.0},parrier-sandbox:local,parrier-lab:local
+      PARRIER_PROXY_SANDBOX_NETWORK: parrier-sandbox-egress
+      PARRIER_PROXY_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
+      PARRIER_PROXY_RUNS_ROOT: ${PARRIER_HOST_RUNS_DIR:?run parrier.ps1 or parrier.sh}
+      PARRIER_PROXY_TARGETS_ROOT: ${PARRIER_HOST_TARGETS_DIR:?run parrier.ps1 or parrier.sh}
+      PARRIER_PROXY_RUNS_MOUNT: /runs
+      PARRIER_PROXY_TARGETS_MOUNT: /targets
+
+  # One-shot ownership repair for the settings volume. A volume created by an
+  # older image (or by a root run) can be root-owned while the console runs as
+  # uid 1000. This service fixes the volume before Parrier starts; it never runs
+  # with the Docker socket or target mounts.
+  parrier-home-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: parrier
+    image: parrier:local
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "chown -R 1000:1000 /home/parrier/.parrier"]
+    volumes:
+      - parrier-home:/home/parrier/.parrier
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  parrier:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: parrier
+    image: parrier:local
+    depends_on:
+      docker-proxy:
+        condition: service_started
+      parrier-home-init:
+        condition: service_completed_successfully
+    networks: [control, egress]
+    environment: &parrier-env
+      PARRIER_RUNS_DIR: /runs
+      PARRIER_HOST_RUNS_DIR: ${PARRIER_HOST_RUNS_DIR:?run parrier.ps1 or parrier.sh}
+      PARRIER_HOST_TARGETS_DIR: ${PARRIER_HOST_TARGETS_DIR:?run parrier.ps1 or parrier.sh}
+      # Keep this unset unless the operator names an image. A default here would
+      # mark the image explicit and stop Android runs swapping to the lab image.
+      PARRIER_SANDBOX_IMAGE: ${PARRIER_SANDBOX_IMAGE:-}
+      PARRIER_SANDBOX_NETWORK: parrier-sandbox-egress
+      PARRIER_SANDBOX_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
+      PARRIER_DEVICE_ADDR: ${PARRIER_DEVICE_ADDR:-} # adb TCP endpoints, e.g. host.docker.internal:5555
+      # The operator's adb server, shared by adb and frida. On Linux, start it
+      # with `adb -a start-server` and restrict port 5037 (docs/CONTAINER.md).
+      ADB_SERVER_SOCKET: ${PARRIER_ADB_SERVER_SOCKET:-tcp:host.docker.internal:5037}
+      PARRIER_ANDROID_DEVICE: ${PARRIER_ANDROID_DEVICE:-} # serial to target when several are attached
+      # Android runs publish a per-run Caido sidecar on the host loopback, where
+      # adb reverse can reach it. Parrier addresses it through this host.
+      PARRIER_CAIDO_SIDECAR_HOST: host.docker.internal
+      PARRIER_CAIDO_SIDECAR_PORT: ${PARRIER_CAIDO_SIDECAR_PORT:-}
+      # Optional external Caido instead of the sidecar, for example
+      # http://host.docker.internal:8080 (needs --ui-domain host.docker.internal).
+      PARRIER_CAIDO_URL: ${PARRIER_CAIDO_URL:-}
+      PARRIER_CAIDO_TOKEN: ${PARRIER_CAIDO_TOKEN:-}
+    extra_hosts: ["host.docker.internal:host-gateway"] # Linux hosts; Docker Desktop resolves it already
+    volumes:
+      - type: bind
+        source: ${PARRIER_HOST_RUNS_DIR}
+        target: /runs
+      - type: bind
+        source: ${PARRIER_HOST_TARGETS_DIR}
+        target: /targets
+        read_only: true
+      - parrier-home:/home/parrier/.parrier
+    tmpfs:
+      - /tmp
+      - /home/parrier/.cache
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    stdin_open: true
+    tty: true
+
+  # Dev loop: `parrier.ps1 dev [args]` or `parrier.sh dev [args]`. Compiles the
+  # bind-mounted tree on each start, so a code change costs a restart instead of
+  # an image build. It shares the release image's networks, mounts, settings
+  # volume, Docker CLI, and hermes-dec. The dev image is built once and rebuilt
+  # only when the Dockerfile changes.
+  parrier-dev:
+    profiles: [dev]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: dev
+    image: parrier-dev:local
+    depends_on:
+      - docker-proxy
+    networks: [control, egress]
+    working_dir: /src
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      <<: *parrier-env
+      HOME: /home/parrier
+      PARRIER_SKILLS_DIR: /src/skills
+      PARRIER_PROVIDERS_PATH: /home/parrier/.parrier/providers.json
+      PARRIER_PROXY_POOL: /home/parrier/.parrier/proxies.json
+      COLORTERM: truecolor
+      DOCKER_HOST: tcp://docker-proxy:2375
+      GOCACHE: /gocache/build
+      GOMODCACHE: /gocache/mod
+      GOFLAGS: -buildvcs=false
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: "*"
+    # Start as root once to give the cache volume to uid 1000, then drop to the
+    # release image's uid so files in /runs and the settings volume keep the
+    # same owner. The entrypoint re-execs itself, so `$$` escapes Compose.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        chown -R 1000:1000 /gocache /home/parrier 2>/dev/null;
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups --
+        sh -c 'go build -o /tmp/parrier ./cmd/parrier && exec /tmp/parrier "$$@"' parrier "$$@"
+      - parrier
+    command: ["chat"]
+    volumes:
+      - type: bind
+        source: .
+        target: /src
+        read_only: true
+      - type: bind
+        source: ${PARRIER_HOST_RUNS_DIR}
+        target: /runs
+      - type: bind
+        source: ${PARRIER_HOST_TARGETS_DIR}
+        target: /targets
+        read_only: true
+      - parrier-home:/home/parrier/.parrier
+      - parrier-gocache:/gocache
+    tmpfs:
+      - /tmp:exec
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID] # only for the chown and setpriv drop above
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    stdin_open: true
+    tty: true
+
+  # Build-only services. Never started:
+  #   docker compose --profile sandbox build sandbox   (stock sandbox + SecLists)
+  #   docker compose --profile lab build lab           (Android lab, on top of it)
+  sandbox:
+    profiles: [sandbox]
+    build:
+      context: containers
+      dockerfile: Dockerfile.sandbox
+      args:
+        BASE_IMAGE: ${PARRIER_SANDBOX_BASE_IMAGE:?set PARRIER_SANDBOX_BASE_IMAGE to the sandbox base image}
+    image: parrier-sandbox:local
+
+  lab:
+    profiles: [lab]
+    build:
+      context: containers
+      dockerfile: Dockerfile.lab
+      args:
+        BASE_IMAGE: parrier-sandbox:local
+    image: parrier-lab:local

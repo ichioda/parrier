@@ -1,0 +1,43 @@
+---
+title: Parrier
+description: A security testing console for authorized engagements.
+template: splash
+hero:
+  tagline: Plan, run, and review authorized security tests with bounded agents.
+  actions:
+    - text: Container runtime
+      link: /guides/container-runtime/
+      icon: right-arrow
+    - text: Privacy gateway
+      link: /guides/privacy-gateway/
+      icon: right-arrow
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+	<Card title="Docker-only runtime" icon="setting">
+		The host runs Compose. Parrier, its tools, and every agent command stay in
+		containers. The daemon socket is reachable only through the allowlisting
+		proxy.
+	</Card>
+	<Card title="Bounded agents" icon="rocket">
+		A lead agent plans the engagement. Worker agents run scoped tasks under
+		budget, turn, concurrency, and target-policy limits.
+	</Card>
+	<Card title="Evidence first" icon="approve-check">
+		Every finding carries input, result, and a replay path. Runs emit JSON,
+		Markdown, and CSV artifacts for review.
+	</Card>
+	<Card title="Privacy gateway" icon="lock">
+		Hosts, emails, keys, and other target data can be tokenized before a
+		model provider sees them, then restored in local artifacts.
+	</Card>
+</CardGrid>
+
+## Start here
+
+- [Container runtime](/guides/container-runtime/): topology, networks, mounts, and proxy limits.
+- [Privacy gateway](/guides/privacy-gateway/): what leaves the run and what stays local.
+- [Events](/reference/events/): the engine-to-orchestrator contract.

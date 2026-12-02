@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-01-02 03:04:05 UTC",
+  "run_id": "example_0001",
+  "run_name": "example_0001",
+  "scope": {
+    "targets": [
+      {
+        "type": "web_application",
+        "details": {
+          "target_url": "https://example.com/"
+        },
+        "original": "https://example.com/"
+      }
+    ],
+    "scan_mode": "quick",
+    "scope_mode": "auto",
+    "diff_scope": {
+      "active": false,
+      "mode": "auto"
+    },
+    "instruction": "Assess https://example.com/"
+  },
+  "summary": {
+    "surfaces_reviewed": 0,
+    "outcomes": {},
+    "findings_filed": 0,
+    "gaps": 1
+  },
+  "machine_observed": {
+    "agents": [],
+    "skills_exercised": [],
+    "mitre_attack_techniques": {},
+    "findings_filed": 0,
+    "source": "runtime"
+  },
+  "completeness": {
+    "complete": false,
+    "scan_status": "failed",
+    "exit_reason": "no_model",
+    "caveats": [
+      "The scan ended with status 'failed' rather than completing, so coverage reflects only the work finished before it stopped.",
+      "The run terminated via 'no_model' rather than the root agent finishing, so remaining scope was not reached."
+    ]
+  },
+  "entries": [],
+  "gaps": [
+    {
+      "kind": "no_coverage_recorded",
+      "risk_area": "scan",
+      "detail": "No model was configured, so no surface was assessed. This is an empty coverage record, not a clean result."
+    }
+  ]
+}

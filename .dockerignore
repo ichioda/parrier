@@ -1,0 +1,31 @@
+# Keep the build context small and keep operator data out of images.
+
+# Version control metadata
+.git
+
+# Engagement output and operator inputs
+parrier_runs
+targets
+
+# Host build artifacts
+bin
+**/*.exe
+**/*.log
+
+# Generated indexes and embedded skill assets
+internal/tools/assets
+
+# Documentation and benchmarks are not used by either runtime image
+docs
+benchmarks
+
+# Local operator secrets and config (never bake these into an image)
+providers.json
+proxies.json
+.env
+*.key
+*.pem
+
+# Build tooling and release bundles are not part of the runtime context
+packaging
+dist

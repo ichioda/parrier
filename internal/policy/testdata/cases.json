@@ -1,0 +1,15 @@
+[
+  {"target": "https://example.gov", "banned": true, "rule": "gov"},
+  {"target": "agency.gov", "banned": true, "rule": "gov"},
+  {"target": "sub.agency.gov.", "banned": true, "rule": "gov"},
+  {"target": "sub.agency.gov.uk", "banned": false, "note": "no built-in gov.uk rule; only configured domains are banned"},
+  {"target": "https://example.gov.br/foot", "banned": false, "note": "no built-in gov.br rule"},
+  {"target": "x.gov.evil.io", "banned": false, "note": "label-boundary match only, never substring"},
+  {"target": "evil.io", "banned": false},
+  {"target": "8.8.8.8", "banned": false, "note": "IP literals are never banned"},
+  {"target": "127.0.0.1", "banned": false},
+  {"target": "192.168.1.5", "banned": false},
+  {"target": "http://10.0.0.5:8080/app", "banned": false},
+  {"target": "git@github.com:org/repo.git", "banned": false},
+  {"target": "https://user:pass@mil.example.com/x", "banned": false}
+]

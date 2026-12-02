@@ -1,0 +1,36 @@
+# Go build artifacts
+bin/
+*.exe
+*.test
+*.out
+
+# Run artifacts — never commit engagement output or agent workspaces
+parrier_runs/
+*/workspace/
+mutations.md
+
+# Local operator config and secrets
+providers.json
+proxies.json
+.env
+*.key
+*.pem
+
+# Derived indexes
+internal/tools/assets/
+
+# Logs
+*.log
+
+# OS junk
+Thumbs.db
+.DS_Store
+
+# Operator inputs: mounted read-only into Parrier (parrier.ps1 / parrier.sh)
+targets/
+
+# Release bundles: images and installers, never source
+dist/
+packaging/windows/dist/
+*.tar.gz
+*.7z

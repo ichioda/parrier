@@ -1,0 +1,107 @@
+# Parrier runtime for Windows collaborators.
+#
+# Image-only on purpose: there is no build context, no Dockerfile, and no
+# source in this directory. Both images must already be present in the local
+# Docker daemon (Install-Parrier.ps1 loads them).
+#
+# Run-Parrier.ps1 exports PARRIER_HOST_RUNS_DIR and PARRIER_HOST_TARGETS_DIR and
+# creates the sandbox network before calling this file.
+name: parrier
+
+networks:
+  control:
+    name: parrier-control
+    internal: true
+  egress:
+    name: parrier-egress
+  sandbox-egress:
+    name: parrier-sandbox-egress
+
+volumes:
+  parrier-home:
+
+services:
+  docker-proxy:
+    image: parrier-docker-proxy:local
+    pull_policy: never
+    networks: [control]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${PARRIER_HOST_RUNS_DIR:?run Run-Parrier.ps1}
+        target: /runs
+        read_only: true
+      - type: bind
+        source: ${PARRIER_HOST_TARGETS_DIR:?run Run-Parrier.ps1}
+        target: /targets
+        read_only: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PARRIER_PROXY_UPSTREAM: unix:///var/run/docker.sock
+      PARRIER_PROXY_LISTEN: ":2375"
+      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-parrier/parrier-sandbox:0.1.0},parrier-sandbox:local,parrier-lab:local
+      PARRIER_PROXY_SANDBOX_NETWORK: parrier-sandbox-egress
+      PARRIER_PROXY_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
+      PARRIER_PROXY_RUNS_ROOT: ${PARRIER_HOST_RUNS_DIR:?run Run-Parrier.ps1}
+      PARRIER_PROXY_TARGETS_ROOT: ${PARRIER_HOST_TARGETS_DIR:?run Run-Parrier.ps1}
+      PARRIER_PROXY_RUNS_MOUNT: /runs
+      PARRIER_PROXY_TARGETS_MOUNT: /targets
+
+  parrier-home-init:
+    image: parrier:local
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "chown -R 1000:1000 /home/parrier/.parrier"]
+    volumes:
+      - parrier-home:/home/parrier/.parrier
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  parrier:
+    image: parrier:local
+    pull_policy: never
+    depends_on:
+      docker-proxy:
+        condition: service_started
+      parrier-home-init:
+        condition: service_completed_successfully
+    networks: [control, egress]
+    environment: &parrier-env
+      PARRIER_RUNS_DIR: /runs
+      PARRIER_HOST_RUNS_DIR: ${PARRIER_HOST_RUNS_DIR:?run Run-Parrier.ps1}
+      PARRIER_HOST_TARGETS_DIR: ${PARRIER_HOST_TARGETS_DIR:?run Run-Parrier.ps1}
+      PARRIER_SANDBOX_IMAGE: ${PARRIER_SANDBOX_IMAGE:-}
+      PARRIER_SANDBOX_NETWORK: parrier-sandbox-egress
+      PARRIER_SANDBOX_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
+      PARRIER_DEVICE_ADDR: ${PARRIER_DEVICE_ADDR:-}
+      ADB_SERVER_SOCKET: ${PARRIER_ADB_SERVER_SOCKET:-tcp:host.docker.internal:5037}
+      PARRIER_ANDROID_DEVICE: ${PARRIER_ANDROID_DEVICE:-}
+      PARRIER_CAIDO_SIDECAR_HOST: host.docker.internal
+      PARRIER_CAIDO_SIDECAR_PORT: ${PARRIER_CAIDO_SIDECAR_PORT:-}
+      PARRIER_CAIDO_URL: ${PARRIER_CAIDO_URL:-}
+      PARRIER_CAIDO_TOKEN: ${PARRIER_CAIDO_TOKEN:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - type: bind
+        source: ${PARRIER_HOST_RUNS_DIR:?run Run-Parrier.ps1}
+        target: /runs
+      - type: bind
+        source: ${PARRIER_HOST_TARGETS_DIR:?run Run-Parrier.ps1}
+        target: /targets
+        read_only: true
+      - parrier-home:/home/parrier/.parrier
+    tmpfs:
+      - /tmp
+      - /home/parrier/.cache
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    stdin_open: true
+    tty: true

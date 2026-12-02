@@ -1,0 +1,1685 @@
+package tui
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"parrier/internal/events"
+)
+
+// Phase 2b render layer: Snapshot values -> styled lines. Everything here is a
+// pure function of (Snapshot, renderOpts, theme) so the transcript can be
+// asserted headless: no cursor, no clock of its own, no hidden state.
+//
+// Visual grammar, one row each (docs/TRANSCRIPT.md):
+//   header    `● live ▏model ▏$0.21 / $10.00 ▏29/150 turns ▏run`, then a budget
+//             bar row while a cap is known.
+//   assistant `lead · orchestrator` in the agent color, wrapped body, blank gap.
+//             The ▎ rail is NOT part of the text: the viewport gutter draws it
+//             from the row's lane metadata.
+//   operator  `you` header + body on an accent rail, so a directive never reads
+//             as agent speech.
+//   tool      `▸ frida_spawn_hook · 4.2s ✓` collapsed, `◐ … 7s` active, or the
+//             expanded KV/result block on demand. No rail.
+//   finding   `▌ ▲ CRITICAL · title`: colored border cell + badge text, never a
+//             filled card.
+//   rail      agent rows + per-agent cost + tool + footer counters, 40 cols.
+//
+// Control notices, engine noise and lifecycle lines are NOT transcript rows at
+// all (slice 2, the operator's binding rule): the walk below routes every
+// lane-system entry to the status ticker and the `!` drawer, and dropSystemRows
+// guarantees no such row can reach the chat even if a future path forgets.
+
+const (
+	railWidth     = 40
+	railMinScreen = 100
+	revealStep    = 3  // characters revealed per animation frame
+	barCells      = 10 // inline budget meter width in cells
+	expandJSONCap = 40 // expanded raw fold bound, per spec
+	toolArgWidth  = 80 // command truncation in the expanded KV row
+	resultLines   = 3  // summary lines shown in the expanded result panel
+
+	// The rail gutter is exactly two cells on every row: one glyph and one
+	// space, or two spaces where a lane carries no rail. The viewport measures
+	// the gutter from an empty context, so an inconsistent width would wrap
+	// every row.
+	railGlyph   = "▎"
+	gutterCells = 2 // the rail column: one glyph + one space
+	gutterBlank = "  "
+
+	// Sequence grouping: a run of settled calls of one tool shorter than this
+	// keeps its own rows, and one group never grows past the display cap.
+	minGroup = 3
+	maxGroup = 99
+)
+
+// Echo is one operator instruction the TUI sent to the child. The engine does
+// not echo instructions back, so the transcript carries them from here — seq is
+// the event sequence number at send time, i.e. where the block belongs.
+//
+// Delivered is the operator's delivery dot. The engine publishes NO drain event
+// (Controller.TakeInstructions is controller state and writes only
+// messages.json, never events.ndjson), so this is a proxy and it is labelled as
+// one: Turn is the model-turn counter at send time, and the dot flips when a
+// later model turn lands. See runScreen.track for the ceiling.
+type Echo struct {
+	Seq  uint64
+	At   time.Time
+	Text string
+	Turn int
+	// Agent is the instruction's target: "" = the whole run (global), a name
+	// = that agent's chat. The echo renders inside that agent's filtered view
+	// only, with the target named in the header.
+	Agent     string
+	Delivered bool
+}
+
+// Lane is the row family of one transcript line. The viewport gutter draws the
+// rail from it, and the noise policy keys off it: only operator and assistant
+// rows carry a rail. The chat lanes are operator/assistant/finding/tool/
+// activity/card; LaneSystem is the machinery lane, and no row that carries it
+// survives the render (see dropSystemRows) — its content goes to the ticker.
+type Lane string
+
+const (
+	LaneOperator  Lane = "operator"
+	LaneAssistant Lane = "assistant"
+	LaneFinding   Lane = "finding"
+	LaneTool      Lane = "tool"
+	LaneActivity  Lane = "activity"
+	LaneCard      Lane = "card"   // the FINISHED summary: chrome, but not noise
+	LaneSystem    Lane = "system" // evicted from the chat, always
+)
+
+// Line is one rendered transcript row: raw text plus the metadata the viewport
+// gutter needs. The viewport receives text lines and this metadata as parallel
+// slices — presentation lives in the hooks (LeftGutterFunc), not in the string.
+type Line struct {
+	Text string
+	Key  string // expansion key ("" when the row is not toggleable)
+
+	Lane     Lane
+	Agent    string    // engine agent name ("" on chrome rows)
+	Kind     AgentKind // agent family: picks the rail color
+	Turn     string    // turn id: every row of one message shares it
+	Group    string    // tool-group id on grouped rows and their members
+	Tool     string    // tool identity on LaneTool rows
+	Expanded bool      // row sits inside an expanded fold
+}
+
+// transcriptGutter is the spec's ▎ rail, drawn by the viewport so it survives
+// soft wrapping and horizontal scrolling. ctx.Soft marks a soft-wrapped
+// continuation row, which wears the same color, dimmed.
+func transcriptGutter(th theme, meta []Line) viewport.GutterFunc {
+	return func(ctx viewport.GutterContext) string {
+		return railCell(th, meta, ctx.Index, ctx.Soft)
+	}
+}
+
+// railCell is one row's two-cell gutter. Only chat lanes carry a rail: tool,
+// activity, finding and system rows are already shaped by their own glyphs and
+// borders, and a second guide would only add noise.
+func railCell(th theme, meta []Line, i int, soft bool) string {
+	if i < 0 || i >= len(meta) {
+		return gutterBlank
+	}
+	switch l := meta[i]; l.Lane {
+	case LaneAssistant:
+		style := agentStyle(th, l.Kind)
+		if soft || !turnStart(meta, i) {
+			return style.Faint(true).Render(railGlyph) + " "
+		}
+		return style.Bold(true).Render(railGlyph) + " "
+	case LaneOperator:
+		return th.styleLead.Bold(true).Render(railGlyph) + " "
+	}
+	return gutterBlank
+}
+
+// turnStart reports whether row i opens its turn: the header line of an
+// assistant message, or the header of an operator echo.
+func turnStart(meta []Line, i int) bool {
+	if meta[i].Turn == "" {
+		return false
+	}
+	return i == 0 || meta[i-1].Turn != meta[i].Turn
+}
+
+// renderOpts is everything the render layer needs beyond the snapshot itself.
+type renderOpts struct {
+	Width int
+	// ViewAgent is the stream key of the per-agent chat: empty = the global
+	// merged view, a name = that agent's stream (messages, its tool calls,
+	// echoes aimed at it). Lines still carry per-agent lane metadata either way.
+	ViewAgent string
+
+	Expanded        map[string]bool
+	Reveal          string // item key of the message currently typing out
+	RevealChars     int
+	Flash           string  // item key of the finding flashing this cycle
+	Frame           int     // animation frame counter: spinner glyph + status pulse
+	BudgetShown     float64 // animated cost value for the bar
+	ConfigBudget    float64
+	MaxTurns        int
+	Auto            bool   // child runs headless: no approvals/decisions
+	CoverageProfile string // "" or "light": no badge; anything else: cov:<name> badge
+	StopWhenDone    bool   // the run ends when its task is done: "stops when done" header badge
+	Now             time.Time
+	Echoes          []Echo
+	// Compact is the ctrl+t density: no durations, no role in the header, and a
+	// grouped tool run reduced to its glyph.
+	Compact bool
+
+	// RailSel is the selected rail row (-1 = none). The rail has no focus stop:
+	// a selection comes from a click or a wheel and expands inline.
+	RailSel int
+
+	// RailCollapsed names the rail-tree parents whose subtrees are folded.
+	// Render-layer hiding only: Snapshot.Agents never reorders (birth order
+	// is the contract), collapsed rows simply draw no lines.
+	RailCollapsed map[string]bool
+
+	// Hover is the hit id the pointer is over (see hits.go). Renderers style
+	// the matching clickable row — underline, foreground-only (§7). Inputs
+	// (prompt box, filter fields) never style on it.
+	Hover string
+
+	// Replay tags a read-only replay screen so a finished card or header can
+	// never be mistaken for a live run ("" on a live run).
+	Replay string
+	// Settled means no live process is behind this screen (a replay that is not
+	// tailing): nothing is thinking, and a last-status "live" is stale news.
+	Settled bool
+
+	// memo, when set, reuses the lines of blocks that have not changed since
+	// the last render (see blockMemo). nil renders every block.
+	memo *blockMemo
+}
+
+// revealText cuts s to n runes; n<=0 means "fully revealed".
+func revealText(s string, n int) string {
+	if n <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if n >= len(r) {
+		return s
+	}
+	return string(r[:n])
+}
+
+// wrapBody wraps one block of text to the transcript width.
+func wrapBody(s string, width int) []string {
+	s = strings.TrimRight(maskSecrets(s), "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(ansi.Wrap(s, max(width, 8), ""), "\n")
+}
+
+func kindGlyph(k AgentKind) string {
+	switch k {
+	case KindLead:
+		return "◉"
+	case KindReviewer:
+		return "⚖"
+	case KindSystem:
+		return "⌁"
+	}
+	return "◷"
+}
+
+// isSystemAgent reports the engine/control pseudo-agents, whose messages are
+// notices, not speech.
+func isSystemAgent(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "engine", "control", "system":
+		return true
+	}
+	return false
+}
+
+// displayName keeps the engine's own name (lead, recon, reviewer…) and never
+// renders an empty cell.
+func displayName(name string) string {
+	if n := strings.TrimSpace(name); n != "" {
+		return n
+	}
+	return "engine"
+}
+
+// agentStyle maps an agent family onto the palette: lead accent, reviewer
+// green, worker family magenta, system dim.
+func agentStyle(th theme, kind AgentKind) lipgloss.Style {
+	switch kind {
+	case KindLead:
+		return th.styleLead
+	case KindReviewer:
+		return th.styleReviewer
+	case KindSystem:
+		return th.dim
+	}
+	return th.styleWorker
+}
+
+// familyWord is the transcript header's role label for a worker-family agent
+// whose role word IS its name: the engine names workers
+// recon/exploit/validate/report/cleanup, and `lead · orchestrator` reads
+// better than `lead · lead`. The rail row does not use it — glyph and color
+// already say the family there.
+func familyWord(kind AgentKind, label, name string) string {
+	if label != "" && label != strings.ToLower(strings.TrimSpace(name)) {
+		return label
+	}
+	switch kind {
+	case KindLead:
+		return "orchestrator"
+	case KindReviewer:
+		return "reviewer"
+	case KindSystem:
+		return "system"
+	}
+	return "worker"
+}
+
+// echoItem folds one operator echo into a stream as a transcript entry: a
+// message the TUI itself sent, carrying the delivery dot.
+func echoItem(e Echo) TimelineItem {
+	return TimelineItem{
+		Kind: ItemMessage, Key: fmt.Sprintf("e%d", e.Seq), Seq: e.Seq, At: e.At,
+		Agent: e.Agent, Text: e.Text, Echo: true, Delivered: e.Delivered,
+	}
+}
+
+// chatBlock is one visual block of the transcript: one turn of one agent — a
+// header, at most one message, and the tool calls that followed it under that
+// header. Blocks are the spacing unit: exactly one blank line between blocks,
+// none inside. An operator echo, a finding and an agent switch each start a
+// new block.
+type chatBlock struct {
+	agent string
+	kind  AgentKind
+	op    bool           // operator echo block (single item)
+	items []TimelineItem // one message (or none) + its tool calls, or one finding
+	// thought and message are the owner's streamed partial (Snapshot.Partials):
+	// the live tail of the block. Never memoized: see blockSig.
+	thought string
+	message string
+}
+
+// hasTail reports whether the block ends in a streamed partial.
+func (b chatBlock) hasTail() bool { return b.thought != "" || b.message != "" }
+
+// withPartialTail hangs the owner's streamed partial on the transcript: as the
+// tail of its current block, or as a block of its own when the last block is
+// someone else's. The same rules as the complete messages apply: the owner's
+// stream only, never a system agent, and nothing on a finished or settled run.
+// blocks may be the segmentation cache's slice, so it is copied, never edited.
+func withPartialTail(blocks []chatBlock, snap Snapshot, owner string, opt renderOpts) []chatBlock {
+	p, ok := snap.Partials[owner]
+	if !ok || owner == "" || snap.Finished || opt.Settled || isSystemAgent(owner) {
+		return blocks
+	}
+	kind := agentKindOf(snap, owner)
+	if kind == KindSystem {
+		return blocks
+	}
+	n := len(blocks)
+	if n > 0 && blocks[n-1].agent == owner && !blocks[n-1].op && blocks[n-1].items[0].Kind != ItemFinding {
+		out := append([]chatBlock(nil), blocks...)
+		out[n-1].thought, out[n-1].message = p.Thought, p.Message
+		return out
+	}
+	return append(blocks[:n:n], chatBlock{agent: owner, kind: kind, thought: p.Thought, message: p.Message})
+}
+
+// blocksCache memoizes the segmentation per (view, content version) — the
+// logoRenders pattern: one entry, re-keyed when the content changes, so a
+// quiet frame rebuilds nothing. The key is a hash over exactly what
+// segmentation reads (kind/agent/echo per item), because timeline keys restart
+// at t0 in every EventState and would otherwise alias across runs. It holds
+// segment boundaries only; the styled lines are built per frame from fresh
+// spinner/expand state.
+var blocksCache struct {
+	key    string
+	agent  string
+	blocks []chatBlock
+}
+
+// streamBlocks returns the block segmentation of view, cached per content
+// version. The delivered-dot count joins the key because echo items carry it.
+func streamBlocks(view []TimelineItem, snap Snapshot, agent string, echoes []Echo) []chatBlock {
+	h := fnv.New64a()
+	delivered := 0
+	for _, e := range echoes {
+		if e.Delivered {
+			delivered++
+		}
+	}
+	fmt.Fprintf(h, "%d|%s|%d|%d|", snap.StateID, agent, len(view), delivered)
+	for _, it := range view {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%v;", it.Kind, it.Key, it.Agent, it.Echo)
+	}
+	key := strconv.FormatUint(h.Sum64(), 10)
+	if blocksCache.key == key && blocksCache.agent == agent {
+		return blocksCache.blocks
+	}
+	blocksCache.key, blocksCache.agent = key, agent
+	blocksCache.blocks = buildBlocks(view, snap)
+	return blocksCache.blocks
+}
+
+// buildBlocks segments one stream into chat blocks. A message (or echo, or
+// finding) opens a block; the same agent's following tool calls join it; a
+// different agent, an echo or a finding starts a new one. An orphan result —
+// a settled tool row with no agent — belongs to nobody, so it joins whatever
+// block is open (or opens a headerless one) instead of inventing an owner.
+// System items — machinery — never become blocks (ticker/drawer owns those).
+func buildBlocks(view []TimelineItem, snap Snapshot) []chatBlock {
+	var out []chatBlock
+	var cur *chatBlock
+	flush := func() {
+		if cur != nil && len(cur.items) > 0 {
+			out = append(out, *cur)
+		}
+		cur = nil
+	}
+	for _, it := range view {
+		kind := agentKindOf(snap, it.Agent)
+		if systemItem(it, kind) {
+			flush() // the ticker/drawer owns it; a block never bridges it
+			continue
+		}
+		switch it.Kind {
+		case ItemMessage, ItemFinding, ItemThought:
+			flush()
+			cur = &chatBlock{agent: it.Agent, kind: kind, op: it.Echo, items: []TimelineItem{it}}
+		case ItemTool:
+			if cur == nil || cur.op || (it.Agent != "" && cur.agent != it.Agent) {
+				flush()
+				cur = &chatBlock{agent: it.Agent, kind: kind}
+			}
+			cur.items = append(cur.items, it)
+		default: // ItemNotice: lifecycle machinery, never a block
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+// renderTranscript builds the transcript from the VIEWED stream: the global
+// merge or one agent's chat, segmented into blocks, one blank line between
+// blocks and none inside. In an agent chat a live "thinking…" tail rides under
+// the last block while THAT agent waits on the model; the global view shows
+// nothing in the transcript (the status line above the input box speaks).
+func renderTranscript(snap Snapshot, th theme, opt renderOpts) []Line {
+	width := max(opt.Width, 16)
+	// The viewport gutter owns the left two cells of every row, so the text
+	// budget is two cells narrower than the transcript.
+	contentW := max(width-gutterCells, 10)
+	spin := spinFrame(opt.Frame)
+
+	// Two views. The lead's chat (default): the lead's conversation plus the
+	// run's findings. An agent chat (opt.ViewAgent): that agent's conversation
+	// ONLY — messages, echoes aimed at it, its thinking tail. Tool calls never
+	// render in either: the lead keeps its own (Stream carries them, filtered
+	// below) and a worker's presence lives in the agent list and status strip.
+	owner := leadName(snap)
+	agentChat := opt.ViewAgent != "" && opt.ViewAgent != owner
+	if agentChat {
+		owner = opt.ViewAgent
+	}
+	view := snap.Stream(owner, opt.Echoes)
+	blocks := withPartialTail(streamBlocks(view, snap, owner, opt.Echoes), snap, owner, opt)
+
+	done := make(map[string]CompletedCall, len(snap.Complete))
+	for _, c := range snap.Complete {
+		if c.CallID != "" {
+			done[c.CallID] = c
+		}
+	}
+	open := make(map[string]ToolCall, len(snap.InFlight))
+	for _, c := range snap.InFlight {
+		open[c.CallID] = c
+	}
+
+	var next map[string][]Line
+	expanded := ""
+	if opt.memo != nil {
+		next = make(map[string][]Line, len(blocks))
+		expanded = expandedKey(opt.Expanded)
+	}
+	out := make([]Line, 0, len(view)+4)
+	for i, b := range blocks {
+		if i > 0 {
+			out = append(out, Line{Text: ""}) // the invariant: one blank between blocks
+		}
+		if opt.memo == nil {
+			out = append(out, blockLines(b, snap, th, opt, done, open, spin, contentW)...)
+			continue
+		}
+		sig, live := blockSig(b, snap, opt, done, open, contentW, expanded)
+		bl, ok := opt.memo.lines[sig]
+		if live || !ok {
+			bl = clampLines(blockLines(b, snap, th, opt, done, open, spin, contentW), contentW)
+		}
+		if !live {
+			next[sig] = bl
+		}
+		out = append(out, bl...)
+	}
+	if opt.memo != nil {
+		opt.memo.lines = next // only blocks still on screen survive: no growth
+	}
+
+	// Agent chat only: the viewed agent's own thinking tail. A streaming answer
+	// is the activity on screen, so the tail steps aside while it streams.
+	_, streaming := snap.Partials[opt.ViewAgent]
+	if agentChat && !opt.Settled && !streaming {
+		if d, ok := snap.Thinking(opt.ViewAgent, opt.Now); ok {
+			if len(out) > 0 {
+				out = append(out, Line{Text: ""})
+			}
+			elapsed := fmt.Sprintf(" %.0fs", max(d.Seconds(), 0))
+			out = append(out, Line{
+				Text: th.dimItalic.Render(spin + " thinking…" + elapsed),
+				Lane: LaneActivity, Agent: opt.ViewAgent,
+			})
+		}
+	}
+
+	for len(out) > 0 && out[len(out)-1].Text == "" {
+		out = out[:len(out)-1]
+	}
+	return dropSystemRows(out)
+}
+
+// blockMemo keeps the rendered lines of every block that is not animating, so
+// a live frame re-renders only the block with a running call (or a message
+// typing out) instead of re-wrapping the whole run. Keyed by blockSig.
+type blockMemo struct {
+	lines map[string][]Line
+}
+
+// blockSig is a fingerprint of everything blockLines reads for one block: its
+// items, its agent's label, density, width, open folds, and each call's
+// settle state. live is true when the block animates (a running call, the
+// message being revealed, the finding flashing): it must render every frame.
+func blockSig(b chatBlock, snap Snapshot, opt renderOpts, done map[string]CompletedCall, open map[string]ToolCall, contentW int, expanded string) (sig string, live bool) {
+	settled := snap.Finished || opt.Settled
+	label := ""
+	if a := findAgent(snap, b.agent); a != nil {
+		label = a.Label
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d|%s|%s|%v|%s|%v|%v|%d|%s|", snap.StateID, b.agent, b.kind, b.op, label, opt.Compact, settled, contentW, expanded)
+	for _, it := range b.items {
+		sb.WriteString(it.Key)
+		if it.Delivered {
+			sb.WriteByte('d')
+		}
+		if it.CallID != "" {
+			if _, running := open[it.CallID]; running && !settled {
+				live = true
+			}
+			if c, ok := done[it.CallID]; ok {
+				fmt.Fprintf(&sb, "=%v", c.OK)
+			}
+		}
+		if it.Key != "" && (opt.Reveal == it.Key || opt.Flash == it.Key) {
+			live = true
+		}
+		sb.WriteByte(0)
+	}
+	if b.hasTail() {
+		live = true
+	}
+	return sb.String(), live
+}
+
+// clampLines hard-wraps any line wider than w. Renderers wrap their own text,
+// so this is a safety net for the viewport, which no longer soft-wraps (soft
+// wrapping re-measured every line of the run on every frame).
+func clampLines(lines []Line, w int) []Line {
+	for i := 0; i < len(lines); i++ {
+		if ansi.StringWidth(lines[i].Text) <= w {
+			continue
+		}
+		parts := strings.Split(ansi.Hardwrap(lines[i].Text, w, true), "\n")
+		wrapped := make([]Line, len(parts))
+		for j, p := range parts {
+			wrapped[j] = lines[i]
+			wrapped[j].Text = p
+		}
+		lines = append(lines[:i], append(wrapped, lines[i+1:]...)...)
+		i += len(parts) - 1
+	}
+	return lines
+}
+
+// blockLines renders one chat block: the agent header (or the operator's `you`
+// header), then the message body and its tool rows tight underneath — no
+// spacing decisions inside a block, that is the whole point of blocks. A
+// finding-only block and an ownerless (orphan) block are headerless: the card
+// and the row already say what they are.
+func blockLines(b chatBlock, snap Snapshot, th theme, opt renderOpts, done map[string]CompletedCall, open map[string]ToolCall, spin string, contentW int) []Line {
+	if b.op { // the operator's own echo: one item, its own header and rail
+		return echoBlock(th, b.items[0], contentW)
+	}
+	if len(b.items) == 0 && !b.hasTail() {
+		return nil
+	}
+	if b.agent == "" || (len(b.items) > 0 && b.items[0].Kind == ItemFinding) {
+		return b.itemLines(snap, th, opt, done, open, spin, contentW, "")
+	}
+
+	// The header names the agent for the whole block; its turn id is the first
+	// item's key, so the gutter draws the rail bold here and nowhere else. A
+	// block that is only a streamed tail has no item: it gets its own id.
+	turn := ""
+	if len(b.items) > 0 {
+		turn = b.items[0].Key
+	} else {
+		turn = "partial:" + b.agent
+	}
+	label := ""
+	if a := findAgent(snap, b.agent); a != nil {
+		label = a.Label
+	}
+	label = familyWord(b.kind, label, b.agent)
+	head := agentStyle(th, b.kind).Bold(true).Render(displayName(b.agent))
+	if !opt.Compact {
+		// Density, spec section 6: compact drops the role word from the header.
+		head += th.dim.Render(" · " + label)
+	}
+	out := []Line{{Text: head, Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn}}
+	return append(out, b.itemLines(snap, th, opt, done, open, spin, contentW, turn)...)
+}
+
+// itemLines renders a block's items (message body, tool rows, finding card).
+// turn stamps the message rows of the block ("" for headerless ones).
+func (b chatBlock) itemLines(snap Snapshot, th theme, opt renderOpts, done map[string]CompletedCall, open map[string]ToolCall, spin string, contentW int, turn string) []Line {
+	var out []Line
+	for i := 0; i < len(b.items); i++ {
+		it := b.items[i]
+		switch it.Kind {
+		case ItemMessage:
+			body := it.Text
+			if opt.Reveal == it.Key {
+				body = revealText(body, opt.RevealChars)
+			}
+			for _, l := range mdBody(body, contentW, th.dark, opt.Reveal != it.Key) {
+				out = append(out, Line{Text: l, Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn})
+			}
+
+		case ItemThought:
+			// Reasoning trace: same block anatomy as a message, dim-italic body.
+			// No reveal — thoughts arrive whole and are not the conversation.
+			for _, l := range wrapBody(it.Text, contentW) {
+				out = append(out, Line{Text: th.dimItalic.Render(l), Lane: LaneAssistant, Agent: b.agent, Kind: b.kind})
+			}
+
+		case ItemTool:
+			// N>=3 consecutive settled calls of one tool are one row; a shorter
+			// run, an in-flight call and an orphan result keep their own line.
+			if members := toolRun(b.items, i, done); members != nil {
+				out = append(out, groupLines(th, members, done, b.kind, opt, contentW)...)
+				i += len(members) - 1
+				continue
+			}
+			out = append(out, toolLines(th, it, b.kind, done, open, opt, spin, snap.Finished || opt.Settled, contentW)...)
+
+		case ItemFinding:
+			// A row with no key can never be "the flashing one": two empty
+			// strings must not read as a match.
+			flash := it.Key != "" && opt.Flash == it.Key
+			out = append(out, findingCard(th, it, b.kind, contentW, flash)...)
+		}
+	}
+
+	// The live tail: the streamed partial, styled as the final item will be.
+	// Reasoning comes first, as it does in the model's own order.
+	for _, l := range wrapBody(b.thought, contentW) {
+		out = append(out, Line{Text: th.dimItalic.Render(l), Lane: LaneAssistant, Agent: b.agent, Kind: b.kind})
+	}
+	for _, l := range mdBody(b.message, contentW, th.dark, false) {
+		out = append(out, Line{Text: l, Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn})
+	}
+	return out
+}
+
+// dropSystemRows is the binding rule as code: no lane-system row may be a chat
+// line. The walk above already routes notices and system speech away from the
+// transcript, so this is the structural guarantee, not the mechanism.
+func dropSystemRows(ls []Line) []Line {
+	kept := ls[:0]
+	for _, l := range ls {
+		if l.Lane != LaneSystem {
+			kept = append(kept, l)
+		}
+	}
+	return kept
+}
+
+// toolRun is the sequence-group scan: how many consecutive settled calls of the
+// same tool start at i, if that run is long enough to be collapsed. Only calls
+// that resolved to a CompletedCall join a group — an active call is never folded
+// away, and an orphan result keeps its honest "(result only)" row.
+func toolRun(tl []TimelineItem, i int, done map[string]CompletedCall) []TimelineItem {
+	if _, ok := groupableCall(tl[i], done); !ok {
+		return nil
+	}
+	name := tl[i].Tool
+	n := 1
+	for n < maxGroup && i+n < len(tl) {
+		if _, ok := groupableCall(tl[i+n], done); !ok || tl[i+n].Tool != name {
+			break
+		}
+		n++
+	}
+	if n < minGroup {
+		return nil
+	}
+	return tl[i : i+n]
+}
+
+// groupableCall reports whether one row can join (or open) a sequence group.
+func groupableCall(it TimelineItem, done map[string]CompletedCall) (CompletedCall, bool) {
+	if it.Kind != ItemTool || it.Settled || it.CallID == "" {
+		return CompletedCall{}, false
+	}
+	c, ok := done[it.CallID]
+	return c, ok
+}
+
+// groupLines is one collapsed sequence: `▸ tool ×N · last ✓ 4.2s · ⌄`, and on
+// expand the per-call list, each member keeping its own key so it expands into
+// the slice-1 detail block independently. The group id is derived from the first
+// member's timeline key, which never changes as the run grows.
+func groupLines(th theme, members []TimelineItem, done map[string]CompletedCall, kind AgentKind, opt renderOpts, contentW int) []Line {
+	group := "g:" + members[0].Key
+	tool := members[0].Tool
+	if tool == "" {
+		tool = "tool"
+	}
+	expanded := opt.Expanded[group]
+
+	var text string
+	switch {
+	case opt.Compact:
+		// Density, spec section 6: a grouped run is one glyph. The group key stays
+		// on the row, so it is still clickable and still expands.
+		text = " " + th.dim.Render("▸")
+	default:
+		last := members[len(members)-1]
+		c, _ := done[last.CallID]
+		chevron := "⌄"
+		if expanded {
+			chevron = "⌃"
+		}
+		verb, _ := toolPhrase(tool, nil)
+		text = " " + th.dim.Render("▸") + " " + th.body.Render(verb) +
+			th.dim.Render(fmt.Sprintf(" ×%d", len(members)))
+		if d := formatDuration(c.Duration); d != "" {
+			text += th.dim.Render(" · last ") + verdictGlyph(th, c.OK) + th.dim.Render(" "+d)
+		} else {
+			text += th.dim.Render(" · last ") + verdictGlyph(th, c.OK)
+		}
+		text += th.dim.Render(" · " + chevron)
+	}
+
+	out := []Line{{
+		Text: ansi.Truncate(text, contentW, "…"), Key: group, Lane: LaneTool,
+		Tool: tool, Group: group, Agent: members[0].Agent, Kind: kind,
+		Expanded: expanded,
+	}}
+	if !expanded {
+		return out
+	}
+	for _, m := range members {
+		rows := toolLines(th, m, kind, done, nil, opt, "", true, max(contentW-2, 10))
+		for _, r := range rows {
+			r.Text = "  " + r.Text
+			r.Group = group
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// agentKindOf resolves the rail color family for a row's agent. A timeline row
+// can name an agent the snapshot has not seen yet, so it falls back to the
+// identity map rather than rendering plain.
+func agentKindOf(snap Snapshot, name string) AgentKind {
+	if a := findAgent(snap, name); a != nil {
+		return a.Kind
+	}
+	kind, _ := agentIdentity(name, "")
+	return kind
+}
+
+// echoBlock is the operator's own instruction: an accent `you` header and body
+// on the accent rail, offset one cell so it never reads like agent speech. The
+// header carries the delivery dot: ○ queued, ● drained into a model call.
+func echoBlock(th theme, it TimelineItem, contentW int) []Line {
+	head := " " + th.styleLead.Bold(true).Render("you")
+	if it.Agent != "" {
+		// The target is part of the line: in the global transcript an aimed
+		// instruction names its agent, and in that agent's chat the line is
+		// part of the stream the instruction was aimed at.
+		head += th.dim.Render(" → ") + th.styleLead.Bold(true).Render(displayName(it.Agent))
+	}
+	if it.Delivered {
+		head += "  " + th.styleLead.Render("●")
+	} else {
+		head += "  " + th.dim.Render("○")
+	}
+	out := []Line{{
+		Text: head,
+		Lane: LaneOperator, Kind: KindLead, Agent: it.Agent, Turn: it.Key,
+	}}
+	for _, l := range wrapBody(it.Text, contentW-1) {
+		out = append(out, Line{Text: " " + l, Lane: LaneOperator, Kind: KindLead, Agent: it.Agent, Turn: it.Key})
+	}
+	return out
+}
+
+// toolLines renders one tool row in one of the three spec tiers: collapsed
+// `▸ run  nmap -sV host · 4.2s ✓`, active `◐ GET  https://… … 7s`, or the
+// expanded KV/result block. A row reads as an action — a verb and the one
+// argument it acted on (toolphrase.go) — never as the raw API name, which the
+// expanded header keeps for debugging.
+func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]CompletedCall, open map[string]ToolCall, opt renderOpts, spin string, settledRun bool, contentW int) []Line {
+	var (
+		args     map[string]any
+		call     ToolCall
+		haveCall bool
+		settled  bool
+		ok       bool
+		summary  string
+		duration time.Duration
+	)
+
+	switch {
+	case it.Settled: // orphan result: no call row to describe it
+		settled, ok, summary, duration = true, it.OK, it.Summary, it.Duration
+	default:
+		if c, found := done[it.CallID]; found {
+			args, settled, ok, summary, duration = c.Args, true, c.OK, c.Summary, c.Duration
+		} else if c, found := open[it.CallID]; found {
+			args, call, haveCall = c.Args, c, true
+		}
+	}
+
+	name := it.Tool
+	if name == "" {
+		name = "tool"
+	}
+	row := Line{Lane: LaneTool, Agent: it.Agent, Kind: kind, Tool: name}
+	active := !settled
+	stalled := active && settledRun // nothing is running behind this screen any more
+
+	// Orphans and calls that never resolved are single honest lines.
+	if it.Settled {
+		verb, _ := toolPhrase(name, nil)
+		text := " " + verdictGlyph(th, ok) + " " + th.body.Render(verb) + th.dim.Render(" (orphan result)")
+		row.Text = ansi.Truncate(text, contentW, "…")
+		return []Line{row}
+	}
+	if active && stalled {
+		text := " " + th.dim.Render("▸") + " " + toolTitle(th, name, args, contentW-16) + th.dim.Render(" · no result")
+		row.Text = ansi.Truncate(text, contentW, "…")
+		row.Key = it.Key
+		return []Line{row}
+	}
+
+	expanded := opt.Expanded[it.Key]
+	row.Key = it.Key
+	row.Expanded = expanded
+
+	var text string
+	switch {
+	case active:
+		// Spinner + name + a ticking ellipsis. Nothing else: an in-flight call
+		// has no result to summarize and its args are one click away. Compact
+		// hides the elapsed clock, not the fact that the call is running.
+		text = " " + agentStyle(th, kind).Render(spin) + " " + toolTitle(th, name, args, contentW-12)
+		elapsed := ""
+		if haveCall && !call.StartedAt.IsZero() {
+			elapsed = formatDuration(opt.Now.Sub(call.StartedAt))
+		}
+		switch {
+		case opt.Compact:
+			text += th.dim.Render(" …")
+		case elapsed != "":
+			text += th.dim.Render(" … " + elapsed)
+		default:
+			text += th.dim.Render(" …")
+		}
+
+	case expanded:
+		// The expanded header names the owner and the verdict: the body below
+		// carries the arguments, so the row itself stops being an action.
+		verb, _ := toolPhrase(name, args)
+		parts := []string{th.body.Bold(true).Render(verb) + th.dim.Render(" ("+name+")")}
+		if it.Agent != "" {
+			parts = append(parts, th.dim.Render(displayName(it.Agent)))
+		}
+		verdict := verdictGlyph(th, ok)
+		if d := formatDuration(duration); d != "" && !opt.Compact {
+			verdict += " " + th.dim.Render(d)
+		}
+		text = " " + strings.Join(append(parts, verdict), th.dim.Render(" · "))
+
+	default:
+		text = " " + th.dim.Render("▸") + " " + toolTitle(th, name, args, contentW-14)
+		if d := formatDuration(duration); d != "" && !opt.Compact {
+			text += th.dim.Render(" · " + d)
+		}
+		text += " " + verdictGlyph(th, ok)
+	}
+
+	row.Text = ansi.Truncate(text, contentW, "…")
+	out := []Line{row}
+	if expanded {
+		out = append(out, expandLines(th, it.Key, args, summary, opt, contentW)...)
+	}
+	return out
+}
+
+// verdictGlyph is the settled ✓/✗ cell.
+func verdictGlyph(th theme, ok bool) string {
+	if ok {
+		return th.styleOK.Render("✓")
+	}
+	return th.styleErr.Render("✗")
+}
+
+// expandLines is the expanded tool block: KV argument rows, the result panel,
+// then a nested `raw` fold for the full JSON. Argument maps and arrays live only
+// in that fold — the KV rows are scalars, so nothing dumps JSON inline.
+func expandLines(th theme, key string, args map[string]any, summary string, opt renderOpts, contentW int) []Line {
+	const indent = "   "
+	out := make([]Line, 0, resultLines+4)
+	add := func(text, foldKey string) {
+		out = append(out, Line{
+			Text: ansi.Truncate(indent+text, contentW, "…"),
+			Key:  foldKey, Lane: LaneTool, Expanded: true,
+		})
+	}
+
+	for _, kv := range argKVRows(th, args) {
+		add(kv, "")
+	}
+	if body := strings.TrimSpace(maskSecrets(summary)); body != "" {
+		add(th.dim.Render("── output ──"), "")
+		for _, l := range trimTop(body, resultLines) {
+			add(th.body.Render(l), "")
+		}
+	}
+
+	rawKey := key + ":raw"
+	rawOpen := opt.Expanded[rawKey]
+	switch {
+	case rawOpen:
+		add(th.dim.Render("raw ⌃"), rawKey)
+		for _, l := range rawFold(th, args, summary) {
+			out = append(out, Line{
+				Text: ansi.Truncate("     "+l, contentW, "…"),
+				Lane: LaneTool, Expanded: true,
+			})
+		}
+	default:
+		add(th.dim.Render("raw ⌄"), rawKey)
+	}
+	return out
+}
+
+// argKVRows is one `key → value` row per scalar argument. Nested maps and arrays
+// are deliberately skipped: they belong to the raw fold.
+func argKVRows(th theme, args map[string]any) []string {
+	keys := make([]string, 0, len(args))
+	for k, v := range args {
+		if isScalar(v) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		// One redaction path for every argument, like every other row.
+		value := maskSecrets(toScalar(args[k]))
+		out = append(out, th.dim.Render(k+" → ")+argCell(th, k, value))
+	}
+	return out
+}
+
+// argCell shapes one argument for the KV row: a hook script becomes its size
+// and content hash (the whole thing is unreadable inline), a command keeps its
+// monospace shape, everything else is the scalar itself.
+func argCell(th theme, key, value string) string {
+	switch strings.ToLower(key) {
+	case "script", "js", "gjs":
+		if strings.TrimSpace(value) == "" {
+			return th.dim.Render("(empty)")
+		}
+		sum := sha256.Sum256([]byte(value))
+		lines := len(strings.Split(strings.TrimSpace(value), "\n"))
+		return th.dim.Render(fmt.Sprintf("JS · %d lines · #%x", lines, sum[:4]))
+	case "command", "cmd":
+		return th.dim.Render("$ " + firstLine(value, toolArgWidth))
+	}
+	return ansi.Truncate(strings.ReplaceAll(value, "\n", " ⏎ "), 60, "…")
+}
+
+// rawFold is the bounded full-JSON view: dim, one line per record line, keys in
+// the accent color and nothing else colored. Masked like every other path.
+func rawFold(th theme, args map[string]any, summary string) []string {
+	var lines []string
+	if len(args) > 0 {
+		if data, err := json.MarshalIndent(args, "", "  "); err == nil {
+			lines = append(lines, strings.Split(maskSecrets(string(data)), "\n")...)
+		}
+	}
+	if body := strings.TrimSpace(maskSecrets(summary)); body != "" {
+		lines = append(lines, strings.Split(body, "\n")...)
+	}
+
+	out := make([]string, 0, min(len(lines), expandJSONCap)+1)
+	for i, l := range lines {
+		if i >= expandJSONCap {
+			out = append(out, th.dim.Render(fmt.Sprintf("… %d more lines", len(lines)-expandJSONCap)))
+			break
+		}
+		out = append(out, th.dim.Render(highlightJSONKeys(th, l)))
+	}
+	return out
+}
+
+// trimTop is the first n non-empty lines of a tool result, each trimmed: the
+// result panel is a teaser, the raw fold is the record.
+func trimTop(s string, n int) []string {
+	out := make([]string, 0, n)
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+		if len(out) >= n {
+			break
+		}
+	}
+	return out
+}
+
+var jsonKeyPattern = regexp.MustCompile(`"([^"]+)":`)
+
+// highlightJSONKeys accents the keys of one JSON line.
+func highlightJSONKeys(th theme, line string) string {
+	return jsonKeyPattern.ReplaceAllStringFunc(line, func(m string) string {
+		return th.styleLead.Render(m)
+	})
+}
+
+// findingCard is one finding row: a severity-colored border cell, the badge and
+// the title in text. No fill, no reverse video — the spec's law leaves color in
+// foreground, borders and glyphs only.
+func findingCard(th theme, it TimelineItem, kind AgentKind, contentW int, flash bool) []Line {
+	sev := strings.ToLower(strings.TrimSpace(it.Severity))
+	if sev == "" {
+		sev = "unknown"
+	}
+	style := severityStyle(th, sev)
+	badge := "▲ " + strings.ToUpper(sev)
+	title := it.Text
+	var body string
+	if flash {
+		// One-shot flash: the whole row wears the severity color for 600ms.
+		body = style.Render("▌ " + badge + " · " + ansi.Strip(title))
+	} else {
+		body = style.Render("▌") + style.Bold(true).Render(" "+badge) +
+			th.dim.Render(" · ") + th.body.Bold(true).Render(title)
+		if it.Agent != "" && !isSystemAgent(it.Agent) {
+			body += th.dim.Render("  " + displayName(it.Agent))
+		}
+	}
+	return []Line{{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}}
+}
+
+// severityStyle maps a finding severity onto its badge color.
+func severityStyle(th theme, sev string) lipgloss.Style {
+	if c, ok := th.sevColor[sev]; ok {
+		return th.base.Foreground(c)
+	}
+	return th.dim
+}
+
+// renderHeader is the one-row status bar; the budget meter sits inline after
+// the cost while a cap is known.
+func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
+	sep := th.dim.Render(" ▏ ")
+	word, style := statusWord(th, snap, opt)
+	status := style.Render(word)
+	if opt.Replay != "" {
+		status += th.dim.Render(" · " + opt.Replay)
+	}
+
+	model := "model · …"
+	if snap.Model != "" {
+		model = shortModel(snap.Model)
+	}
+
+	capUSD := snap.CapUSD
+	if capUSD <= 0 {
+		capUSD = opt.ConfigBudget
+	}
+	cost := fmt.Sprintf("$%.2f", opt.BudgetShown)
+	if capUSD > 0 {
+		cost += fmt.Sprintf(" / $%.2f ", capUSD) + renderBudgetBar(th, opt.BudgetShown, capUSD)
+	} else {
+		// No cap: say what the meter actually is, not a disabled knob.
+		cost += " · unbudgeted"
+	}
+	// Total tokens across every agent (input + output). Cached input is a
+	// subset of input in both provider adapters, never an extra token pool.
+	var totalTokens int64
+	for _, a := range snap.Agents {
+		totalTokens += a.InputTokens + a.OutputTokens
+	}
+	tokens := formatTokens(totalTokens)
+	turns := fmt.Sprintf("%d turns", snap.Turns)
+	if opt.MaxTurns > 0 {
+		turns = fmt.Sprintf("%d/%d turns", snap.Turns, opt.MaxTurns)
+	}
+
+	// Segments keep their order on screen; when the row is too narrow the least
+	// important one leaves whole (tokens, then turns, then model) instead of a
+	// word being cut mid-way. Status, cost and the target always stay.
+	segs := []struct {
+		text string
+		drop int // 0 = never dropped; higher leaves first
+	}{
+		{status, 0},
+		{th.body.Render(model), 1},
+		{th.body.Render(cost), 0},
+		{th.dim.Render(turns), 2},
+		{th.dim.Render(tokens), 3},
+		{th.dim.Render(targetOrRun(snap)), 0},
+	}
+	if opt.Auto {
+		segs = append(segs, struct {
+			text string
+			drop int
+		}{th.styleWarn.Render("full auto"), 2})
+	}
+	// The coverage badge rides the header only when it gates something
+	// (non-light): same drop tier as the tokens segment, so a narrow row loses
+	// it early rather than crowding out status, cost and target.
+	if p := strings.TrimSpace(opt.CoverageProfile); p != "" && p != "light" {
+		segs = append(segs, struct {
+			text string
+			drop int
+		}{th.dim.Render("cov:" + p), 3})
+	}
+	// "stops when done" rides the header when the run ends on its task; same
+	// drop tier as the coverage badge.
+	if opt.StopWhenDone {
+		segs = append(segs, struct {
+			text string
+			drop int
+		}{th.dim.Render("stops when done"), 3})
+	}
+	width := max(opt.Width, 16)
+	join := func() string {
+		parts := make([]string, 0, len(segs))
+		for _, s := range segs {
+			if s.drop >= 0 {
+				parts = append(parts, s.text)
+			}
+		}
+		return strings.Join(parts, sep)
+	}
+	row := join()
+	for level := 3; level >= 1 && ansi.StringWidth(row) > width; level-- {
+		for i := range segs {
+			if segs[i].drop == level {
+				segs[i].drop = -1
+			}
+		}
+		row = join()
+	}
+	return []string{ansi.Truncate(row, width, "…")}
+}
+
+// targetOrRun is the header's identity: the engagement target (what the
+// operator actually reads), never the internal run id.
+func targetOrRun(snap Snapshot) string {
+	if strings.TrimSpace(snap.Target) != "" {
+		return snap.Target
+	}
+	return snap.RunID
+}
+
+// formatTokens renders a token count compactly: 1.2M above a million, 128K
+// below, raw under a thousand.
+func formatTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM tok", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%dK tok", n/1_000)
+	default:
+		return fmt.Sprintf("%d tok", n)
+	}
+}
+
+// renderBudgetBar draws the animated fill: filled cells accent, remainder dim.
+func renderBudgetBar(th theme, shown, capUSD float64) string {
+	cells := barCells
+	frac := 0.0
+	if capUSD > 0 {
+		frac = clamp01(shown / capUSD)
+	}
+	filled := min(int(frac*float64(cells)+0.5), cells)
+	bar := th.styleLead.Render(strings.Repeat("━", filled)) +
+		th.dim.Render(strings.Repeat("─", cells-filled))
+	return bar + th.dim.Render(fmt.Sprintf(" %d%%", int(frac*100+0.5))) // cells+4 wide
+}
+
+// agentThinking is the scoped activity line for an open agent chat: that
+// agent's thinking time, or empty when it is not thinking.
+func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string {
+	for _, a := range snap.Agents {
+		if a.Name != agent || isSystemAgent(agent) {
+			continue
+		}
+		if d, ok := snap.Thinking(agent, now); ok {
+			return th.dim.Render(fmt.Sprintf("%s %s thinking %.0fs…", kindGlyph(a.Kind), displayName(agent), max(d.Seconds(), 0)))
+		}
+	}
+	return ""
+}
+
+func clamp01(v float64) float64 {
+	return min(max(v, 0), 1)
+}
+
+// statusWord is the header's state word plus color. live pulses, paused blinks
+// amber, terminal states are static one-frame recolors.
+func statusWord(th theme, snap Snapshot, opt renderOpts) (string, lipgloss.Style) {
+	status := snap.Status
+	if snap.Finished && snap.FinishStatus != "" {
+		status = snap.FinishStatus
+	}
+	// The pulse/blink cadence: a twenty-frame beat (~2s at the 100ms tick), so
+	// the status word breathes slowly instead of strobing.
+	beat := (opt.Frame / 20) % 2
+
+	if opt.Settled && (status == "" || status == events.StatusLive) {
+		// A settled replay has no process behind it: the log is the whole story,
+		// so "live" would be a lie and an empty log has no status at all.
+		if opt.Replay != "" && snap.StartedAt.IsZero() {
+			return "● empty log", th.dim
+		}
+		return "● end of log", th.dim
+	}
+
+	switch status {
+	case "", events.StatusLive:
+		if beat == 0 {
+			return "● live", th.styleLead
+		}
+		return "● live", th.styleLead.Faint(true)
+	case events.StatusPaused, "interrupted":
+		word := "● " + status
+		if beat == 0 {
+			return word, th.styleWarn
+		}
+		return word, th.styleWarn.Faint(true)
+	case events.StatusStopped, "seizing", "seized", "max_turns", "budget_cap", "text_only_stop":
+		return "● " + statusLabel(status), th.styleWarn
+	case "completed":
+		return "● completed", th.styleOK
+	}
+	return "● " + strings.ReplaceAll(status, "_", " "), th.styleErr
+}
+
+// statusLabel is the human spelling of a terminal engine status.
+func statusLabel(status string) string {
+	switch status {
+	case "seizing":
+		return "stopping"
+	case "seized", events.StatusStopped:
+		return "stopped"
+	case "max_turns":
+		return "turn limit"
+	case "budget_cap":
+		return "budget reached"
+	case "text_only_stop":
+		return "text-only stop"
+	}
+	return strings.ReplaceAll(status, "_", " ")
+}
+
+// railLine is one drawn rail row. agent is the snapshot index the row belongs
+// to (-1 for rows a click cannot select: header, blank, footer, counters), so
+// the row's own clickable cells are recorded from what was drawn. disc is the
+// column of the 2-cell disclosure cell (-1 = the row has no subtree to fold).
+// CAREFUL: the zero values (agent 0, disc 0) mean the LEAD agent's row and its
+// disclosure — inert chrome must set both to -1 or its cells get painted over
+// by the lead's click rects.
+// segs carries extra click targets inside one row (the tab bar's per-tab
+// segments); x is relative to the rail's left edge.
+type railLine struct {
+	text  string
+	agent int
+	disc  int
+	id    string
+	segs  []hitSeg
+}
+
+// hitSeg is one clickable slice of a rail row.
+type hitSeg struct {
+	id   string
+	x, w int
+}
+
+// renderRail is the right column as plain strings.
+func renderRail(snap Snapshot, th theme, opt renderOpts) []string {
+	lines := railLines(snap, th, opt)
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l.text
+	}
+	return out
+}
+
+// railTreeRow is one VISIBLE rail row in tree order: agent is the snapshot
+// index, prefix the guide string drawn before the glyph (its width is also
+// where a parent's own marker/disclosure sits), disc the column of the 2-cell
+// disclosure (-1 for leaves).
+type railTreeRow struct {
+	agent  int
+	prefix string
+	disc   int
+}
+
+// railTreeRows walks Snapshot.Agents depth-first along ParentID: the lead
+// stays the first root, siblings keep their birth order (the never-reorder
+// property), and a collapsed parent hides its whole subtree from the RENDER
+// only. An agent whose parent is missing, itself, or a system pseudo-agent
+// renders as a root — an old log without parent fields stays flat. The depth
+// cap keeps a corrupt parent cycle from recursing forever.
+// ponytail: depth cap 16; raise if real runs ever nest deeper than that.
+func railTreeRows(snap Snapshot, collapsed map[string]bool) []railTreeRow {
+	byName := make(map[string]int, len(snap.Agents))
+	for i, a := range snap.Agents {
+		byName[a.Name] = i
+	}
+	children := map[string][]int{}
+	roots := make([]int, 0, len(snap.Agents))
+	for i, a := range snap.Agents {
+		if isSystemAgent(a.Name) {
+			continue
+		}
+		if p, ok := byName[a.ParentID]; ok && p != i && !isSystemAgent(snap.Agents[p].Name) {
+			children[a.ParentID] = append(children[a.ParentID], i)
+			continue
+		}
+		roots = append(roots, i)
+	}
+
+	out := make([]railTreeRow, 0, len(snap.Agents))
+	var emit func(rows []int, guides string, depth int)
+	emit = func(rows []int, guides string, depth int) {
+		for j, idx := range rows {
+			a := &snap.Agents[idx]
+			last := j == len(rows)-1
+			marker, below := "├ ", guides+"│ "
+			if last {
+				marker, below = "└ ", guides+"  "
+			}
+			kids := children[a.Name]
+			disc := -1
+			if len(kids) > 0 {
+				disc = ansi.StringWidth(guides)
+				if collapsed[a.Name] {
+					marker = "▶ "
+				} else {
+					marker = "▼ "
+				}
+			}
+			out = append(out, railTreeRow{agent: idx, prefix: guides + marker, disc: disc})
+			if disc >= 0 && !collapsed[a.Name] && depth < 16 {
+				emit(kids, below, depth+1)
+			}
+		}
+	}
+	emit(roots, "", 0)
+	return out
+}
+
+// railLines is the right column: one line per VISIBLE agent (glyph, name,
+// finding count, state) in tree order — lead first, children under their
+// parent with dim guides, descendants of a collapsed parent hidden — then the
+// footer counters. Every row comes from Snapshot.Agents; nothing is invented.
+func railLines(snap Snapshot, th theme, opt renderOpts) []railLine {
+	spin := spinFrame(opt.Frame)
+	var lines []railLine
+	shown := 0
+
+	for _, row := range railTreeRows(snap, opt.RailCollapsed) {
+		i := row.agent
+		a := snap.Agents[i]
+		shown++
+		style := agentStyle(th, a.Kind)
+		hot := opt.Hover == hitRailRow+strconv.Itoa(i)
+		if hot {
+			style = style.Underline(true) // hover: foreground-only (§7)
+		}
+		// One status indicator per row, on the right: the suffix (spinner, ❚❚,
+		// ✓, ✗) owns the state — the old title also carried stateGlyph, so every
+		// agent showed its verdict twice.
+		title := fmt.Sprintf("%s %s", kindGlyph(a.Kind), displayName(a.Name))
+		if a.ModelShort != "" {
+			title += " · " + a.ModelShort
+		}
+		active := a.State == AgentWorking || a.State == AgentCreated
+		suffix := ""
+		if a.Findings > 0 {
+			suffix = " " + th.dim.Render(fmt.Sprintf("(%d)", a.Findings))
+		}
+		switch {
+		case active && snap.Status != events.StatusPaused && !snap.Finished:
+			suffix += " " + spin
+		case active:
+			suffix += " " + th.styleWarn.Render("❚❚")
+		case a.State == AgentDone:
+			suffix += " " + th.styleOK.Render("✓")
+		case a.State != "":
+			suffix += " " + th.styleErr.Render("✗")
+		}
+		text := ""
+		if row.prefix != "" {
+			text = th.dim.Render(row.prefix)
+		}
+		text += style.Render(ansi.Truncate(title, max(railWidth-ansi.StringWidth(suffix)-ansi.StringWidth(row.prefix), 8), "…")) + suffix
+		if i == opt.RailSel {
+			selStyle := th.selected
+			if hot {
+				selStyle = selStyle.Underline(true)
+			}
+			text = selStyle.Render(ansi.Strip(text))
+		}
+		lines = append(lines, railLine{text: text, agent: i, disc: row.disc})
+	}
+
+	// No footer: spend and turns live in the header, findings in the context
+	// panel's vulns tab — the rail is agents, then context.
+	if shown == 0 {
+		lines = append(lines, railLine{text: th.dim.Render("  " + spin + " waiting for agents"), agent: -1, disc: -1})
+	}
+	return lines
+}
+
+func sevAbbrev(sev string) string {
+	switch sev {
+	case "critical":
+		return "c"
+	case "high":
+		return "h"
+	case "medium":
+		return "m"
+	case "low":
+		return "l"
+	case "info", "informational":
+		return "i"
+	}
+	if sev == "" {
+		return "?"
+	}
+	return sev[:1]
+}
+
+// renderFinishedCard is the FINISHED summary: status, reason, cost, elapsed,
+// turns, tokens/cache, findings by severity, artifacts directory.
+func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) []Line {
+	status := snap.FinishStatus
+	if status == "" {
+		status = snap.Status
+	}
+	_, style := statusWord(th, snap, opt)
+	reason := snap.FinishReason
+	if reason == "" {
+		reason = "—"
+	}
+	costLine := fmt.Sprintf("$%.4f", snap.Cost)
+	if !snap.CostComplete {
+		costLine += " (incomplete pricing)"
+	}
+	var in, cached, outTok int64
+	for _, a := range snap.Agents {
+		in += a.InputTokens
+		cached += a.CachedInputTokens
+		outTok += a.OutputTokens
+	}
+	cachePct := 0.0
+	if in > 0 {
+		cachePct = float64(cached) / float64(in) * 100
+	}
+
+	rows := [][2]string{
+		{"status", style.Render(status)},
+		{"reason", reason},
+		{"cost", costLine},
+		{"elapsed", orDash(formatDuration(snap.Elapsed))},
+		{"turns", fmt.Sprintf("%d", snap.Turns)},
+		{"tokens", fmt.Sprintf("%s in · %s out · %s cached (%.0f%%)",
+			humanTokens(in), humanTokens(outTok), humanTokens(cached), cachePct)},
+	}
+	var sev []string
+	for _, c := range snap.FindingCounts() {
+		sev = append(sev, severityStyle(th, c.Severity).Render(fmt.Sprintf("%d %s", c.Count, c.Severity)))
+	}
+	if len(sev) == 0 {
+		sev = append(sev, "none")
+	}
+	rows = append(rows, [2]string{"findings", strings.Join(sev, " · ")})
+	if snap.TaskDone {
+		// The reason is one line, cut to the card (box width less border,
+		// padding and the label column) rather than wrapped under the label.
+		room := max(opt.Width-2, 24) - 4 - 10
+		rows = append(rows, [2]string{"done", ansi.Truncate(snap.TaskDoneTitle+" · "+snap.TaskDoneFinding, room, "…")})
+		if why := strings.Join(strings.Fields(snap.TaskDoneReason), " "); why != "" {
+			rows = append(rows, [2]string{"why", ansi.Truncate(why, room, "…")})
+		}
+	}
+	if runDir != "" {
+		rows = append(rows, [2]string{"artifacts", runDir})
+	}
+
+	body := make([]string, 0, len(rows))
+	for _, r := range rows {
+		body = append(body, th.dim.Render(fmt.Sprintf("%-9s ", r[0]))+th.body.Render(r[1]))
+	}
+	card := th.box.Width(max(opt.Width-2, 24)).Render(strings.Join(body, "\n"))
+
+	out := make([]Line, 0, len(body)+6)
+	for _, l := range strings.Split(card, "\n") {
+		out = append(out, Line{Text: l, Lane: LaneCard})
+	}
+	keys := "[e] extend · [n] new run · [v] artifacts · [q] quit"
+	last := "e extends this run with what it found · say what to check next"
+	if opt.Replay != "" {
+		// Read-only: "new" is a fresh engagement, and there is nothing to attach.
+		keys = "[n] welcome · [q] quit · [v] artifacts"
+		last = "read-only replay · this screen cannot steer, pause, or seize"
+	}
+	out = append(out,
+		Line{Text: ""},
+		Line{Text: th.dim.Render(keys), Lane: LaneCard},
+		Line{Text: th.dim.Render(last), Lane: LaneCard},
+	)
+	return out
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+// thinkingStatus is the global view's compact activity line: every thinking
+// agent and for how long, above the input box — never inside the transcript.
+// Empty when quiet, so the row is reserved blank instead of jumping layout.
+func thinkingStatus(snap Snapshot, th theme, now time.Time) string {
+	var parts []string
+	for _, a := range snap.Agents {
+		if isSystemAgent(a.Name) {
+			continue
+		}
+		if d, ok := snap.Thinking(a.Name, now); ok {
+			parts = append(parts, th.dim.Render(fmt.Sprintf("%s %s %.0fs",
+				kindGlyph(a.Kind), displayName(a.Name), max(d.Seconds(), 0))))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, th.dim.Render(" · "))
+}
+
+func findAgent(snap Snapshot, name string) *AgentState {
+	for i := range snap.Agents {
+		if snap.Agents[i].Name == name {
+			return &snap.Agents[i]
+		}
+	}
+	return nil
+}
+
+var brailleFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// spinFrame picks the frame for a monotonically increasing tick counter.
+func spinFrame(frame int) string {
+	if frame < 0 {
+		frame = 0
+	}
+	return brailleFrames[frame%len(brailleFrames)]
+}
+
+func isScalar(v any) bool {
+	switch v.(type) {
+	case string, bool, float64, int, json.Number:
+		return true
+	}
+	return false
+}
+
+func toScalar(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case bool:
+		return fmt.Sprintf("%t", t)
+	case float64:
+		if t == float64(int64(t)) {
+			return fmt.Sprintf("%d", int64(t))
+		}
+		return fmt.Sprintf("%g", t)
+	case int:
+		return fmt.Sprintf("%d", t)
+	case json.Number:
+		return t.String()
+	}
+	return ""
+}
+
+func firstLine(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if limit > 0 {
+		s = ansi.Truncate(s, limit, "…")
+	}
+	return s
+}
+
+// formatDuration is the tool-row duration: sub-second in ms, else 4.2s style.
+// Below a millisecond there is nothing worth saying — a `0ms` cell is noise, and
+// it made a replay and a live tail of the same log disagree.
+func formatDuration(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return ""
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// humanTokens renders a token count compactly (12.4k, 1.2M).
+func humanTokens(n int64) string {
+	switch {
+	case n <= 0:
+		return "0"
+	case n < 1000:
+		return fmt.Sprintf("%d", n)
+	case n < 1_000_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	}
+	return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+}
+
+var secretPattern = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|xox[bap]-[A-Za-z0-9\-]{8,}|AKIA[0-9A-Z]{12,})`)
+
+// maskSecrets is the one redaction path for anything the engine or the operator
+// put on screen: a key-shaped token is cut to 3 … 2 cells. Defence in depth,
+// not a guarantee — the engine already never puts PARRIER_API_KEY in events.
+func maskSecrets(s string) string {
+	if s == "" {
+		return s
+	}
+	return secretPattern.ReplaceAllStringFunc(s, func(m string) string {
+		r := []rune(m)
+		if len(r) <= 6 {
+			return "…"
+		}
+		return string(r[:3]) + "…" + string(r[len(r)-2:])
+	})
+}
+
+// todoFile is the on-disk todo item the engine's todo tool writes.
+type todoFile struct {
+	ID        string `json:"id"`
+	Content   string `json:"content"`
+	Status    string `json:"status"`
+	Priority  string `json:"priority"`
+	CreatedAt string `json:"created_at"`
+}
+
+// leadName is the conversation owner: the lead agent when present, engine
+// otherwise (a quiet run still has a chat surface).
+func leadName(snap Snapshot) string {
+	for _, a := range snap.Agents {
+		if a.Kind == KindLead {
+			return a.Name
+		}
+	}
+	return "lead"
+}

@@ -1,0 +1,76 @@
+# Android lab image. It starts from the Parrier sandbox (the stock tool sandbox
+# plus SecLists, containers/Dockerfile.sandbox), then adds the Android reversing stack that the stock image does not
+# carry: adb, apktool, jadx, apksigner, zipalign, radare2, frida, and objection.
+#
+# Build it with `./parrier.sh build-lab` or `./parrier.ps1 build-lab`. Parrier
+# probes for the exact tag parrier-lab:local and swaps to it only for Android
+# targets. The stock image remains the default for everything else.
+
+ARG BASE_IMAGE=parrier-sandbox:local
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Debian package set used by the static and dynamic Android paths. Keep adb here
+# so the lab image can drive the operator's adb server; frida-server itself is
+# downloaded and verified separately below.
+RUN echo "deb http://kali.download/kali kali-rolling main contrib non-free non-free-firmware" \
+        > /etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends --fix-missing \
+        adb \
+        default-jdk-headless \
+        apktool \
+        apksigner \
+        zipalign \
+        aapt \
+        android-sdk-libsparse-utils \
+        unzip \
+        zip \
+        xz-utils \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# jadx is not packaged at the version the decompile workflow expects. Pin it and
+# expose both the CLI and the GUI wrapper.
+ARG JADX_VERSION=1.5.1
+RUN curl -fsSL -o /tmp/jadx.zip \
+        "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" && \
+    mkdir -p /opt/jadx && unzip -q /tmp/jadx.zip -d /opt/jadx && rm /tmp/jadx.zip && \
+    ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx && \
+    { ln -sf /opt/jadx/bin/jadx-gui /usr/local/bin/jadx-gui || true; } && \
+    jadx --version
+
+# radare2 for binary triage; git for pulling source-adjacent tooling.
+RUN apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+        radare2 git \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# The host frida module must equal internal/frida.ServerVersion. A newer module
+# against an older device server aborts every spawn.
+ARG FRIDA_VERSION=17.10.1
+USER pentester
+RUN /app/.venv/bin/pip install --no-cache-dir "frida==${FRIDA_VERSION}" frida-tools hermes-dec pyelftools requests && \
+    pipx install objection && \
+    pipx inject objection "frida==${FRIDA_VERSION}"
+
+# Install the matching frida-server for x86_64 Android into the image, then
+# verify the Python module, the CLI, and the server binary are all usable. Any
+# missing piece fails the build instead of failing during an engagement.
+RUN set -eu; \
+    FRIDA_VERSION="$(/app/.venv/bin/frida --version | tr -d '[:space:]')"; \
+    test -n "$FRIDA_VERSION"; \
+    mkdir -p /home/pentester/tools; \
+    curl -fsSL --retry 5 -o /tmp/fs.xz \
+        "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz"; \
+    xz -d -c /tmp/fs.xz > /home/pentester/tools/frida-server-x86_64; \
+    chmod +x /home/pentester/tools/frida-server-x86_64; \
+    rm -f /tmp/fs.xz; \
+    test -s /home/pentester/tools/frida-server-x86_64; \
+    /app/.venv/bin/frida-ps --version >/dev/null; \
+    /app/.venv/bin/python -c 'import frida'; \
+    command -v objection >/dev/null || test -x "$HOME/.local/bin/objection"; \
+    echo "frida ${FRIDA_VERSION}: python module, tools, objection, frida-server (android-x86_64) ok"
+
+USER pentester
+WORKDIR /workspace

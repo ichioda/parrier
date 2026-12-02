@@ -1,0 +1,621 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"parrier/internal/events"
+)
+
+// snapshotFrom applies synthetic v2 events (sequence numbers 1..n) and returns
+// the state a renderer would see.
+func snapshotFrom(t *testing.T, evs ...*events.Event) Snapshot {
+	t.Helper()
+	st := NewEventState()
+	applyEvents(t, st, 1, evs...)
+	return st.Snapshot()
+}
+
+func applyEvents(t *testing.T, st *EventState, firstSeq uint64, evs ...*events.Event) {
+	t.Helper()
+	for i, ev := range evs {
+		raw, err := ev.MarshalLine("run-x", firstSeq+uint64(i))
+		if err != nil {
+			t.Fatalf("marshal event: %v", err)
+		}
+		st.Apply(raw)
+	}
+}
+
+// plainText flattens rendered lines with the styling stripped.
+func plainText(lines []Line) string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = ansi.Strip(l.Text)
+	}
+	return strings.Join(out, "\n")
+}
+
+func renderStr(t *testing.T, snap Snapshot, opt renderOpts) (string, []Line) {
+	t.Helper()
+	if opt.Width == 0 {
+		opt.Width = 100
+	}
+	lines := renderTranscript(snap, newTheme(true), opt)
+	return plainText(lines), lines
+}
+
+func boolp(v bool) *bool { return &v }
+
+// The whole event table in one run: speech headers per role family, tool rows,
+// finding cards, system notices, the seq-gap line — and no raw JSON anywhere.
+func TestTranscriptGrammar(t *testing.T) {
+	if got := sum("a", "b"); got != "ab" {
+		t.Fatalf("sum = %q", got)
+	}
+
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "deepseek/deepseek-chat", "high", 0),
+		events.NewAgentStarted("lead", "lead", "deepseek/deepseek-chat"),
+		events.NewAgentStarted("recon", "recon", "deepseek/deepseek-chat"),
+		events.NewAgentStarted("reviewer", "reviewer", ""),
+		events.NewAgentMessage("lead", "Starting on the login flow."),
+		events.NewAgentMessage("reviewer", "The PINNED evidence looks right."),
+		events.NewToolCall("lead", "frida_spawn_hook", map[string]any{
+			"package": "com.example.app",
+			"script":  "Java.perform(function () {\n  send('a');\n  send('b');\n});",
+		}),
+		events.NewToolResult("frida_spawn_hook", "", true, "hooked SSL pinning at okhttp3.CertificatePinner"),
+		events.NewFinding(events.FindingRecorded{
+			ID: "vuln-0001", Title: "SSL pinning bypassed", Severity: "critical", AgentName: "lead",
+		}),
+		&events.Event{Type: "agent_message", Agent: "control", Text: "operator pause requested"},
+		events.NewAgentFinished("lead", events.AgentCompleted),
+	)
+	// A deliberate sequence hole: 12 and 13 never arrive.
+	applyEvents(t, st, 14, events.NewAgentMessage("recon", "still enumerating"))
+
+	snap := st.Snapshot()
+	if snap.GapAt != 12 || snap.GapEvents != 2 {
+		t.Fatalf("gap not tracked: %#v", snap)
+	}
+
+	lines := renderTranscript(snap, newTheme(true), renderOpts{Width: 100})
+	dump := plainText(lines)
+
+	for _, want := range []string{
+		"lead · orchestrator",
+		"Starting on the login flow.",
+		"frida spawn hook",
+		"▲ CRITICAL · SSL pinning bypassed",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Fatalf("transcript missing %q:%s%s", want, "\n", dump)
+		}
+	}
+
+	// Slice 2, the binding rule: the control notice, the agent-finished line and
+	// the sequence-gap line are machinery. None of them is a chat line.
+	for _, banned := range []string{
+		"operator pause requested",
+		"lead finished (done)",
+		"events missing after seq",
+	} {
+		if strings.Contains(dump, banned) {
+			t.Fatalf("machinery leaked into the chat (%q):\n%s", banned, dump)
+		}
+	}
+
+	// Slice 1: the collapsed tool row is name + duration + verdict only. The
+	// argument summaries and the result excerpt live inside the fold now.
+	if strings.Contains(dump, "pkg com.example.app") || strings.Contains(dump, "hooked SSL pinning") {
+		t.Fatalf("collapsed tool row still carries its args/summary:%s%s", "\n", dump)
+	}
+
+	// The transcript is never a JSON view.
+	for _, banned := range []string{"schema_version", `"seq":`, `{"event"`} {
+		if strings.Contains(dump, banned) {
+			t.Fatalf("transcript leaks raw JSON (%q):\n%s", banned, dump)
+		}
+	}
+}
+
+// sum is a trivial helper proving the render tests link against plain Go; it is
+// also the smallest check that a test file compiled.
+func sum(parts ...string) string { return strings.Join(parts, "") }
+
+// Every expanded KV row: scalars in, hash/lines for scripts, `$` for commands.
+func TestToolArgRows(t *testing.T) {
+	js := "line1\nline2\nline3"
+	th := newTheme(true)
+
+	rows := argKVRows(th, map[string]any{
+		"package": "com.x.y",
+		"script":  js,
+		"nested":  map[string]any{"x": 1},
+		"list":    []any{1, 2},
+		"verbose": true,
+	})
+	flat := ansi.Strip(strings.Join(rows, "\n"))
+	if len(rows) != 3 {
+		t.Fatalf("%d KV rows, want 3 (maps and arrays stay in the raw fold):\n%s", len(rows), flat)
+	}
+	for _, want := range []string{
+		"package → com.x.y",
+		// sha256(js)[:4] as 8 hex cells, next to the script's real line count.
+		"script → JS · 3 lines · #",
+		"verbose → true",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Fatalf("KV rows missing %q:\n%s", want, flat)
+		}
+	}
+	if strings.Contains(flat, "nested") || strings.Contains(flat, "list") {
+		t.Fatalf("a map/array leaked into the KV rows:\n%s", flat)
+	}
+	if got := ansi.Strip(argCell(th, "script", js)); !strings.HasPrefix(got, "JS · 3 lines · #") || len(strings.Split(got, "#")[1]) != 8 {
+		t.Fatalf("script cell = %q, want %q", got, "JS · 3 lines · #<8 hex>")
+	}
+	// The hash is content-addressed: same script, same cell; one more newline,
+	// a different one.
+	if argCell(th, "script", js) != argCell(th, "script", js) {
+		t.Fatal("script hash is not deterministic")
+	}
+	if argCell(th, "script", js) == argCell(th, "script", js+"\n") {
+		t.Fatal("script hash ignores content")
+	}
+
+	// A command keeps its shape: one line, `$`, truncated to the arg width.
+	long := "curl -s -X POST https://example.com/api/v1/session --data '{\"user\":\"admin\"}' -H 'Content-Type: application/json'"
+	got := ansi.Strip(argCell(th, "command", long+"\nsecond line"))
+	if !strings.HasPrefix(got, "$ curl") {
+		t.Fatalf("command cell = %q, want a `$` prefix", got)
+	}
+	if strings.Contains(got, "second line") {
+		t.Fatalf("command cell kept a second line: %q", got)
+	}
+	if ansi.StringWidth(got) > toolArgWidth+2 {
+		t.Fatalf("command cell is %d cells, want <= %d: %q", ansi.StringWidth(got), toolArgWidth+2, got)
+	}
+
+	// The result panel is a teaser: the first three non-empty lines, trimmed.
+	if got := trimTop("\n  a  \n\n b\n c\n d\n", 3); strings.Join(got, "|") != "a|b|c" {
+		t.Fatalf("trimTop = %v, want a|b|c", got)
+	}
+}
+
+// A tool row is one line collapsed and a bounded detail block expanded; the
+// full JSON lives behind a nested raw fold, one level deeper again.
+func TestExpandToggleChangesDump(t *testing.T) {
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{{
+			Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "exec_command", CallID: "c1",
+		}},
+		Complete: []CompletedCall{{
+			ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "exec_command", Args: map[string]any{
+				"command": "id -a", "timeout_secs": float64(30), "extra": map[string]any{"k": "v"},
+			}},
+			OK: true, Summary: "uid=0(root) gid=0(root)\nsecond result line", Duration: 4200 * time.Millisecond,
+		}},
+	}
+
+	collapsed, _ := renderStr(t, snap, renderOpts{})
+	if !strings.Contains(collapsed, "✓") || !strings.Contains(collapsed, "4.2s") {
+		t.Fatalf("collapsed tool row missing verdict/duration:\n%s", collapsed)
+	}
+	if strings.Contains(collapsed, "timeout_secs") || strings.Contains(collapsed, "uid=0") {
+		t.Fatalf("collapsed row dumped the arguments or the result:\n%s", collapsed)
+	}
+
+	expanded, lines := renderStr(t, snap, renderOpts{Expanded: map[string]bool{"t0": true}})
+	for _, want := range []string{
+		"run (exec_command) · lead · ✓ 4.2s", // the raw name survives in the detail
+		"command → $ id -a",
+		"timeout_secs → 30",
+		"uid=0(root)",
+		"── output ──",
+		"raw ⌄",
+	} {
+		if !strings.Contains(expanded, want) {
+			t.Fatalf("expanded dump missing %q:\n%s", want, expanded)
+		}
+	}
+	// A nested map is only in the raw fold, which is still closed here.
+	if strings.Contains(expanded, "extra") {
+		t.Fatalf("expanded rows leaked the nested args outside the fold:\n%s", expanded)
+	}
+	if len(lines) <= len(strings.Split(collapsed, "\n")) {
+		t.Fatalf("expanded dump is not longer: %d lines", len(lines))
+	}
+
+	// Keys: the tool row plus the nested fold line, so both are clickable.
+	keys := map[string]bool{}
+	for _, l := range lines {
+		if l.Key != "" {
+			keys[l.Key] = true
+		}
+	}
+	if len(keys) != 2 || !keys["t0"] || !keys["t0:raw"] {
+		t.Fatalf("expansion keys = %v, want t0 and t0:raw", keys)
+	}
+
+	// Opening the raw fold is the second tier: the full JSON, bounded.
+	raw, rawLines := renderStr(t, snap, renderOpts{Expanded: map[string]bool{"t0": true, "t0:raw": true}})
+	if !strings.Contains(raw, "raw ⌃") || !strings.Contains(raw, `"timeout_secs": 30`) || !strings.Contains(raw, `"extra"`) {
+		t.Fatalf("raw fold did not render the full JSON:\n%s", raw)
+	}
+	if !strings.Contains(raw, "second result line") {
+		t.Fatalf("raw fold dropped the result body:\n%s", raw)
+	}
+	if len(rawLines) <= len(lines) {
+		t.Fatalf("raw fold did not grow the block: %d vs %d lines", len(rawLines), len(lines))
+	}
+}
+
+// The three tool tiers, as the spec writes them.
+func TestToolTiers(t *testing.T) {
+	now := time.Now()
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "frida_spawn_hook", CallID: "c1"},
+			{Kind: ItemTool, Key: "t1", Agent: "lead", Tool: "exec_command", CallID: "c2"},
+			{Kind: ItemTool, Key: "t2", Agent: "lead", Tool: "nmap_scan", Settled: true, OK: true, Duration: time.Second},
+		},
+		Complete: []CompletedCall{{
+			ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "frida_spawn_hook"},
+			OK:       true, Summary: "hooked", Duration: 4200 * time.Millisecond,
+		}},
+		InFlight: []ToolCall{{
+			CallID: "c2", Agent: "lead", Tool: "exec_command", StartedAt: now.Add(-7 * time.Second),
+		}},
+	}
+	lines := renderTranscript(snap, newTheme(true), renderOpts{Width: 100, Frame: 1, Now: now})
+
+	byKey := map[string]Line{}
+	byTool := map[string]Line{}
+	for _, l := range lines {
+		if l.Key != "" {
+			byKey[l.Key] = l
+		}
+		if l.Tool != "" {
+			byTool[l.Tool] = l
+		}
+	}
+
+	// Collapsed: `▸ action · duration ✓` — the tool as a phrase, not its API name.
+	collapsed := ansi.Strip(byKey["t0"].Text)
+	if !strings.Contains(collapsed, "▸ frida spawn hook") || !strings.Contains(collapsed, "· 4.2s ✓") {
+		t.Fatalf("collapsed tier = %q, want `▸ frida spawn hook … · 4.2s ✓`", collapsed)
+	}
+
+	// Active: spinner, name, ticking elapsed.
+	active := ansi.Strip(byKey["t1"].Text)
+	if !strings.Contains(active, spinFrame(1)+" run") || !strings.Contains(active, " … ") {
+		t.Fatalf("active tier = %q, want the spinner, the name and the ellipsis", active)
+	}
+	if !strings.Contains(active, "7.0s") {
+		t.Fatalf("active tier = %q, want the ticking elapsed time", active)
+	}
+
+	// Orphan result: no call to merge into, so it says so.
+	orphan := ansi.Strip(byTool["nmap_scan"].Text)
+	if !strings.Contains(orphan, "✓ nmap scan (orphan result)") {
+		t.Fatalf("orphan tier = %q, want `✓ nmap scan (orphan result)`", orphan)
+	}
+
+	// Every tool row is its own lane and names its tool.
+	for _, name := range []string{"frida_spawn_hook", "exec_command", "nmap_scan"} {
+		if l := byTool[name]; l.Lane != LaneTool || l.Tool != name {
+			t.Fatalf("row %s = %+v, want lane tool with a tool identity", name, l)
+		}
+	}
+
+	// An unsettled call on a screen nothing is running behind says so instead of
+	// spinning forever.
+	settled := renderTranscript(snap, newTheme(true), renderOpts{Width: 100, Settled: true, Now: now})
+	for _, l := range settled {
+		if strings.Contains(ansi.Strip(l.Text), "exec_command") && !strings.Contains(ansi.Strip(l.Text), "unsettled") {
+			t.Fatalf("a settled screen still shows a running call: %q", ansi.Strip(l.Text))
+		}
+	}
+}
+
+// The per-agent thinking state exists exactly while that agent waits on the
+// model: active, none of its tools in flight. The tail line renders only in
+// that agent's chat; the global transcript carries no thinking line at all.
+func TestThinkingIndicatorOnlyWhileModelCallInFlight(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentMessage("lead", "starting"),
+	)
+	now := time.Now()
+	snap := st.Snapshot()
+
+	if d, ok := snap.Thinking("lead", now); !ok || d < 0 {
+		t.Fatalf("Thinking(lead) = %v,%v want true", d, ok)
+	}
+	// The transcript never carries a thinking line: the status row above the
+	// input box speaks instead (running.go).
+	dump, _ := renderStr(t, snap, renderOpts{Now: now})
+	if strings.Contains(dump, "thinking") {
+		t.Fatalf("transcript carries a thinking line:\n%s", dump)
+	}
+	if _, ok := snap.Thinking("engine", now); ok {
+		t.Fatal("a system agent never thinks")
+	}
+
+	// A tool in flight is visible activity: no thinking state for its agent.
+	applyEvents(t, st, 4, events.NewToolCall("lead", "exec_command", map[string]any{"command": "ls"}))
+	busy := st.Snapshot()
+	if _, ok := busy.Thinking("lead", now); ok {
+		t.Fatal("thinking shown while a tool call is in flight")
+	}
+	if dump, _ := renderStr(t, busy, renderOpts{ViewAgent: "lead", Now: now}); strings.Contains(dump, "thinking…") {
+		t.Fatalf("thinking tail rendered without a model call:\n%s", dump)
+	}
+
+	// Finished runs never think.
+	applyEvents(t, st, 6, &events.Event{Type: "run_finished", Status: events.FinishCompleted, Reason: "done"})
+	if _, ok := st.Snapshot().Thinking("lead", now); ok {
+		t.Fatal("thinking shown on a finished run")
+	}
+}
+
+// The reveal animation is a pure prefix of the message, so the same renderer
+// draws every frame.
+func TestRevealProgresses(t *testing.T) {
+	body := "Enumerating exported activities before attempting the deeplink handoff."
+	snap := Snapshot{
+		Status:   events.StatusLive,
+		Timeline: []TimelineItem{{Kind: ItemMessage, Key: "t0", Agent: "lead", Text: body}},
+	}
+	lengths := make([]int, 0, 4)
+	var last string
+	for _, n := range []int{1, 4, 9, 200} {
+		dump, _ := renderStr(t, snap, renderOpts{Reveal: "t0", RevealChars: n})
+		lengths = append(lengths, ansi.StringWidth(dump))
+		last = dump
+	}
+	for i := 1; i < len(lengths); i++ {
+		if lengths[i] <= lengths[i-1] {
+			t.Fatalf("reveal did not grow: %v", lengths)
+		}
+	}
+	// n=0 means "not revealing": the full message is on screen in one frame.
+	if dump, _ := renderStr(t, snap, renderOpts{}); !strings.Contains(dump, body) {
+		t.Fatalf("reveal=0 did not render the whole message:\n%s", dump)
+	}
+	if !strings.Contains(last, strings.TrimSuffix(body, ".")) {
+		t.Fatalf("full reveal did not reach the whole message:\n%s", last)
+	}
+
+	// Past the end it clamps instead of panicking.
+	if dump, _ := renderStr(t, snap, renderOpts{Reveal: "t0", RevealChars: 10_000}); !strings.Contains(dump, body) {
+		t.Fatalf("over-reveal lost the message:\n%s", dump)
+	}
+
+	// A different message key leaves this one complete.
+	if dump, _ := renderStr(t, snap, renderOpts{Reveal: "t9", RevealChars: 3}); !strings.Contains(dump, body) {
+		t.Fatalf("reveal key hijacked another message:\n%s", dump)
+	}
+}
+
+// Header fields: status word, model, cost/cap, turns, run name, budget bar.
+func TestHeaderFields(t *testing.T) {
+	snap := Snapshot{
+		RunID:  "uncrackable3",
+		Model:  "deepseek/deepseek-chat",
+		Status: events.StatusLive,
+		Cost:   0.21,
+		CapUSD: 10,
+		Turns:  29,
+	}
+	lines := renderHeader(snap, newTheme(true), renderOpts{Width: 140, BudgetShown: 0.21, MaxTurns: 150})
+	dump := ansi.Strip(strings.Join(lines, "\n"))
+	for _, want := range []string{"● live", "deepseek-chat", "$0.21 / $10.00", "tok", "uncrackable3"} {
+		if !strings.Contains(dump, want) {
+			t.Fatalf("header missing %q:\n%s", want, dump)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(ansi.Strip(lines[0]), "2%") {
+		t.Fatalf("budget meter = %#v, want one row with an inline 2%% meter", lines)
+	}
+
+	// No cap known: no bar row, and the cost line says unbudgeted.
+	noCap := renderHeader(Snapshot{Status: events.StatusLive}, newTheme(true), renderOpts{Width: 120, BudgetShown: 0.42})
+	if len(noCap) != 1 || !strings.Contains(ansi.Strip(noCap[0]), "$0.42 · unbudgeted") {
+		t.Fatalf("uncapped header = %#v, want one row with the unbudgeted cost", noCap)
+	}
+
+	// Status transitions recolor in one frame: the word changes, nothing tweens.
+	for _, c := range []struct{ status, finish, want string }{
+		{events.StatusPaused, "", "● paused"},
+		{"interrupted", "", "● interrupted"},
+		{"completed", "", "● completed"},
+		{events.StatusExitedErr, "", "exited error"},
+		{events.FinishSeized, events.FinishSeized, "stopped"},
+	} {
+		s := Snapshot{Status: c.status, FinishStatus: c.finish}
+		got := ansi.Strip(renderHeader(s, newTheme(true), renderOpts{Width: 100})[0])
+		if !strings.Contains(got, c.want) {
+			t.Fatalf("status %q rendered %q, want %q", c.status, got, c.want)
+		}
+	}
+
+	// The live pulse rides the frame counter, on a slow beat.
+	live := Snapshot{Status: events.StatusLive}
+	a := renderHeader(live, newTheme(true), renderOpts{Frame: 0})[0]
+	b := renderHeader(live, newTheme(true), renderOpts{Frame: 20})[0]
+	if a == b {
+		t.Fatal("live status word does not pulse across frames")
+	}
+	paused := Snapshot{Status: events.StatusPaused}
+	if renderHeader(paused, newTheme(true), renderOpts{Frame: 0})[0] ==
+		renderHeader(paused, newTheme(true), renderOpts{Frame: 20})[0] {
+		t.Fatal("paused chip does not blink across frames")
+	}
+}
+
+// The FINISHED card carries every field the spec lists.
+func TestFinishedCardFields(t *testing.T) {
+	snap := Snapshot{
+		RunID:        "run-x",
+		Status:       "completed",
+		Finished:     true,
+		FinishStatus: "completed",
+		FinishReason: "objective_met",
+		Cost:         1.2345,
+		CostComplete: true,
+		Turns:        29,
+		Elapsed:      3*time.Minute + 12*time.Second,
+		Agents: []AgentState{{
+			Name: "lead", Kind: KindLead, InputTokens: 120_000, CachedInputTokens: 80_000, OutputTokens: 9_000,
+		}},
+		Findings: []Finding{
+			{Severity: "critical", Title: "a"}, {Severity: "high", Title: "b"}, {Severity: "high", Title: "c"},
+		},
+	}
+	opt := renderOpts{Width: 100, Frame: 0}
+	dump := plainText(renderFinishedCard(snap, newTheme(true), opt, "parrier_runs/run-x"))
+	for _, want := range []string{
+		"completed", "objective_met", "$1.2345", "3m12s", "29",
+		"120.0k in", "67%", "1 critical", "2 high", "parrier_runs/run-x",
+		"[e] extend", "[n] new run",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Fatalf("finished card missing %q:\n%s", want, dump)
+		}
+	}
+}
+
+// A sequence gap is a visible, honest row — in the system feed, never a chat
+// line (slice 2 moved every notice there).
+func TestSeqGapLine(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1, events.NewStatus(events.StatusLive))
+	applyEvents(t, st, 5, events.NewAgentMessage("lead", "after the hole"))
+	dump, _ := renderStr(t, st.Snapshot(), renderOpts{})
+	if strings.Contains(dump, "events missing") {
+		t.Fatalf("the gap line became a chat line:\n%s", dump)
+	}
+	feed := systemFeed(st.Snapshot(), nil)
+	if len(feed) == 0 || !strings.Contains(feed[len(feed)-1].Text, "3 events missing after seq 2") {
+		t.Fatalf("feed = %+v, want the gap notice", feed)
+	}
+}
+
+// Operator instructions echo as `you` on the accent rail, in sequence order,
+// never as agent speech.
+func TestOperatorEcho(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewAgentMessage("lead", "first"),
+		events.NewAgentMessage("lead", "second"),
+	)
+	snap := st.Snapshot()
+	// Echo sits between the two messages by seq.
+	echo := []Echo{{Seq: 1, Text: "focus on the login form"}}
+	lines := renderTranscript(snap, newTheme(true), renderOpts{Width: 100, Echoes: echo})
+	dump := plainText(lines)
+	if !strings.Contains(dump, "you") || !strings.Contains(dump, "focus on the login form") {
+		t.Fatalf("echo missing:\n%s", dump)
+	}
+
+	// The whole echo is one operator turn: header and body share a turn id,
+	// which is what makes the rail read as one thread.
+	var turn string
+	for _, l := range lines {
+		if !strings.Contains(ansi.Strip(l.Text), "focus on the login form") {
+			continue
+		}
+		if l.Lane != LaneOperator {
+			t.Fatalf("echo lane = %q, want operator", l.Lane)
+		}
+		if l.Turn == "" {
+			t.Fatal("echo row has no turn id")
+		}
+		turn = l.Turn
+	}
+	if turn == "" {
+		t.Fatalf("echo body row missing:\n%s", dump)
+	}
+	if strings.Index(dump, "first") > strings.Index(dump, "focus on the login form") {
+		t.Fatalf("echo landed before its seq:\n%s", dump)
+	}
+	if strings.Index(dump, "focus on the login form") > strings.Index(dump, "second") {
+		t.Fatalf("echo landed after a later message:\n%s", dump)
+	}
+}
+
+// A key-shaped token never reaches the screen, whoever typed it.
+func TestNoSecretInTranscript(t *testing.T) {
+	key := "sk-abcdef1234567890abcd"
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemMessage, Key: "t0", Agent: "lead", Text: "using key " + key + " to call the API"},
+			{Kind: ItemTool, Key: "t1", Agent: "lead", Tool: "exec_command", CallID: "c1"},
+		},
+		Complete: []CompletedCall{{
+			ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "export KEY=" + key}},
+			OK:       true, Summary: "exported " + key,
+		}},
+	}
+	dump, _ := renderStr(t, snap, renderOpts{Echoes: []Echo{{Seq: 0, Text: "here is my key " + key}}, Expanded: map[string]bool{"t1": true}})
+	if strings.Contains(dump, key) {
+		t.Fatalf("transcript leaked the API key:\n%s", dump)
+	}
+	if !strings.Contains(dump, "sk-…cd") {
+		t.Fatalf("key was not masked to its hinted form:\n%s", dump)
+	}
+}
+
+// Agents keep their engine name, glyph, and family color. The rail row is one
+// line: no role word (the glyph says the family), no per-agent meter (the
+// footer owns totals), and no findings line while there are none.
+func TestAgentIdentityRow(t *testing.T) {
+	snap := Snapshot{
+		Agents: []AgentState{
+			{Name: "lead", Role: "lead", Kind: KindLead, Label: "orchestrator", State: AgentWorking, SpentUSD: 0.21, Turns: 3, LastTool: "exec_command"},
+			{Name: "recon", Role: "recon", Kind: KindWorker, Label: "recon", State: AgentWorking},
+			{Name: "reviewer", Role: "reviewer", Kind: KindReviewer, Label: "reviewer", State: AgentDone},
+			{Name: "engine", Role: "engine", Kind: KindSystem, Label: "system", State: AgentWorking},
+		},
+		Status: events.StatusLive,
+	}
+	rail := ansi.Strip(strings.Join(renderRail(snap, newTheme(true), renderOpts{Frame: 3}), "\n"))
+	for _, want := range []string{"◉ lead", "◷ recon", "⚖ reviewer", "✓"} {
+		if !strings.Contains(rail, want) {
+			t.Fatalf("rail missing %q:\n%s", want, rail)
+		}
+	}
+	for _, gone := range []string{"· orchestrator", "· worker", "$0.21", "findings none yet", "turns"} {
+		if strings.Contains(rail, gone) {
+			t.Fatalf("rail still shows %q:\n%s", gone, rail)
+		}
+	}
+	if strings.Contains(rail, "⌁ engine") {
+		t.Fatalf("system agents must not take a rail row:\n%s", rail)
+	}
+}
+
+// Cached input is already part of PromptTokens; adding it again would inflate
+// the header from 129K to 209K tokens.
+func TestHeaderDoesNotDoubleCountCachedTokens(t *testing.T) {
+	snap := Snapshot{Agents: []AgentState{{
+		Name: "lead", Kind: KindLead, InputTokens: 120_000,
+		CachedInputTokens: 80_000, OutputTokens: 9_000,
+	}}}
+	header := strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 120}), "\n")
+	if !strings.Contains(header, "129K tok") || strings.Contains(header, "209K tok") {
+		t.Fatalf("cached input was double counted: %q", header)
+	}
+}
