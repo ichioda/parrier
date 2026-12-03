@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -561,5 +562,58 @@ func TestRefusedBudgetAndStreamKeepSteer(t *testing.T) {
 	}
 	if inbox.pendingCount() != 1 || len(*got) != 0 {
 		t.Fatalf("steer swallowed: pending=%d events=%d", inbox.pendingCount(), len(*got))
+	}
+}
+
+// ctxModel blocks its first call until the context is cancelled, then records
+// every request it receives.
+type ctxModel struct {
+	mu     sync.Mutex
+	inputs [][]*schema.Message
+	first  chan struct{}
+}
+
+func (c *ctxModel) Generate(ctx context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	c.mu.Lock()
+	c.inputs = append(c.inputs, append([]*schema.Message(nil), in...))
+	n := len(c.inputs)
+	c.mu.Unlock()
+	if n == 1 {
+		close(c.first)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return toolCallReply(), nil
+}
+
+func (c *ctxModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, errors.New("stream not used")
+}
+
+func TestInterruptCarriesSteerIntoRetry(t *testing.T) {
+	ctrl := events.NewController(events.ControllerHooks{})
+	cm := &ctxModel{first: make(chan struct{})}
+	g := newGateModel(cm, ctrl, nil)
+	g.agentID = "lead"
+	var got []*events.Event
+	g.emit = func(e *events.Event) { got = append(got, e) }
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("go")})
+		done <- err
+	}()
+	<-cm.first
+	ctrl.QueueInstructionFor("lead", "pivot now")
+	ctrl.InterruptFor("lead")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if len(cm.inputs) != 2 || !containsContent(cm.inputs[1], "pivot now") {
+		t.Fatalf("retry lacks the steer: %d calls", len(cm.inputs))
+	}
+	if len(got) != 1 || got[0].Type != "instruction_delivered" {
+		t.Fatalf("want exactly one instruction_delivered, got %+v", got)
 	}
 }

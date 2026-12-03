@@ -232,25 +232,6 @@ func (l *LeadLoop) Push(item OperatorItem) bool {
 	return true
 }
 
-// PushWithPreempt pushes an urgent lead steer and asks the current turn to
-// cancel at the next tool-call safe point, so the steer is seen now instead of
-// after the turn. The item is still durable (TurnLoop buffers it) if the turn
-// has already ended.
-func (l *LeadLoop) PushWithPreempt(item OperatorItem) bool {
-	l.mu.Lock()
-	loop := l.loop
-	l.mu.Unlock()
-	if loop != nil {
-		if ok, _ := loop.Push(item, adk.WithPreempt[OperatorItem, *schema.Message](adk.AfterToolCalls)); ok {
-			return true
-		}
-	}
-	l.mu.Lock()
-	l.queued = append(l.queued, item)
-	l.mu.Unlock()
-	return true
-}
-
 // Stop requests the loop to stop; options select graceful/immediate/skip.
 func (l *LeadLoop) Stop(opts ...adk.StopOption) {
 	l.mu.Lock()

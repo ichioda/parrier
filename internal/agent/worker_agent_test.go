@@ -255,3 +255,23 @@ func containsContent(msgs []*schema.Message, substr string) bool {
 	}
 	return false
 }
+
+func TestReinvokedWorkerSeesSteerOnce(t *testing.T) {
+	fake := &fakeModel{replies: []*schema.Message{
+		schema.AssistantMessage("r1", nil), schema.AssistantMessage("r2", nil), schema.AssistantMessage("r3", nil),
+	}}
+	w := singleTurnWorker(t, "recon", "recon", fake, nil, nil)
+	w.Inbox().Push("focus on the payment flow")
+	drainWorker(w, &adk.AgentInput{Messages: []*schema.Message{schema.UserMessage("go")}})
+	for _, p := range []string{"again", "and again"} {
+		drainWorker(w, &adk.AgentInput{Messages: []*schema.Message{schema.UserMessage(p)}})
+	}
+	last := fake.inputs[len(fake.inputs)-1]
+	n := 0
+	for _, m := range last {
+		n += strings.Count(m.Content, "focus on the payment flow")
+	}
+	if n != 1 {
+		t.Fatalf("steer appears %d times, want 1: %s", n, dumpMessages(last))
+	}
+}

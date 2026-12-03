@@ -215,6 +215,15 @@ func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 				return nil, err
 			}
 		}
+		// Text that arrived since the last request (an interrupt's steer, a
+		// message during a retry) rides the next request.
+		if ops := g.drainOperator(len(in)); len(ops) > 0 {
+			msg := []*schema.Message{schema.UserMessage("[USER INSTRUCTION] " + strings.Join(ops, "\n\n"))}
+			if g.privacy != nil {
+				msg = maskMessages(msg, g.privacy)
+			}
+			input = append(append([]*schema.Message(nil), input...), msg...)
+		}
 		if g.activity != nil {
 			g.activity()
 		}
@@ -371,26 +380,7 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 		}
 		out = replay
 	}
-	base := len(in)
-	var extra []string
-	var operator []string
-	applied := 0
-	// Draining is NOT conditional on onApplied: only the "applied N"
-	// notification is. Workers and the reviewer set no callback — their
-	// instructions used to sit in the queue forever because of the && here.
-	if g.ctrl != nil {
-		if instructions := g.ctrl.TakeInstructionsFor(g.agentID); len(instructions) > 0 {
-			extra = append(extra, instructions...)
-			operator = append(operator, instructions...)
-			applied = len(instructions)
-		}
-	}
-	if g.inbox != nil {
-		for _, steer := range g.inbox.drain() {
-			extra = append(extra, "[OPERATOR STEER] "+steer)
-			operator = append(operator, "[OPERATOR STEER] "+steer)
-		}
-	}
+	extra := g.drainOperator(len(in))
 	if g.nudge != nil {
 		extra = append(extra, g.nudge(g.turns, g.maxTurns)...)
 	}
@@ -401,6 +391,33 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 		out = append(append([]*schema.Message(nil), out...),
 			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(extra, "\n\n")))
 	}
+	if g.compaction {
+		return Compact(out, g.maxChars)
+	}
+	return out
+}
+
+// drainOperator takes the operator text queued for this agent (controller
+// queue, then the worker inbox), remembers it in carried at position base,
+// and announces its delivery. prepare calls it once per Generate; the retry
+// loop calls it again so a steer or interrupt during a retry reaches the
+// next request instead of waiting for a later call.
+func (g *gateModel) drainOperator(base int) []string {
+	var operator []string
+	applied := 0
+	// Draining is NOT conditional on onApplied: only the "applied N"
+	// notification is. Workers and the reviewer set no callback.
+	if g.ctrl != nil {
+		if instructions := g.ctrl.TakeInstructionsFor(g.agentID); len(instructions) > 0 {
+			operator = append(operator, instructions...)
+			applied = len(instructions)
+		}
+	}
+	if g.inbox != nil {
+		for _, steer := range g.inbox.drain() {
+			operator = append(operator, "[OPERATOR STEER] "+steer)
+		}
+	}
 	if len(operator) > 0 {
 		g.carried = append(g.carried, carriedText{at: base, text: strings.Join(operator, "\n\n")})
 		if g.emit != nil {
@@ -410,10 +427,7 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	if applied > 0 && g.onApplied != nil {
 		g.onApplied(applied)
 	}
-	if g.compaction {
-		return Compact(out, g.maxChars)
-	}
-	return out
+	return operator
 }
 
 // withState appends the pinned [RUN STATE] block to the model-visible request.
