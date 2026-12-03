@@ -497,6 +497,7 @@ func TestDecisionBannerRendersAndKeysSend(t *testing.T) {
 	}
 
 	r.Update(teaKey("y"))
+	r.Update(teaKey("enter"))
 	if got := r.state.PendingDecisions(); len(got) != 0 {
 		t.Fatalf("approval still pending after y: %#v", got)
 	}
@@ -514,6 +515,7 @@ func TestDecisionBannerRendersAndKeysSend(t *testing.T) {
 		t.Fatalf("decision banner missing question/options:\n%s", out)
 	}
 	r.Update(teaKey("1"))
+	r.Update(teaKey("enter"))
 	if got := r.state.PendingDecisions(); len(got) != 0 {
 		t.Fatalf("decision still pending after 1: %#v", got)
 	}
@@ -651,6 +653,14 @@ func TestSteerAndStopAgentSlashVerbsReachChild(t *testing.T) {
 	defer func() { _ = sup.Seize() }()
 
 	r := newRunScreen(cfg, sup, newTheme(true))
+	r.runDir = t.TempDir() // roster comes from the Apply below, not a child log
+	for i, ev := range []*events.Event{events.NewAgentStarted("lead", "lead", "m"), events.NewAgentStarted("worker-1", "worker-1", "m", "lead")} {
+		line, err := ev.MarshalLine(cfg.RunName, uint64(i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.state.Apply(line)
+	}
 
 	for _, args := range []string{"", "worker-1", "lead go faster"} {
 		if cmd := r.runSlash(slashCmd{name: "steer", args: args}); cmd != nil {
@@ -1370,5 +1380,163 @@ func TestEchoBaselineOnAttach(t *testing.T) {
 	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
 	if out := stripANSI(r.render()); !strings.Contains(out, "● delivered") {
 		t.Fatalf("new delivery did not flip the dot:\n%s", out)
+	}
+}
+
+// --- typing never triggers an action ---
+
+func typeRun(r *runScreen, s string) {
+	for _, c := range s {
+		r.Update(tea.KeyPressMsg{Code: c, Text: string(c)})
+	}
+}
+
+// chatFixture is a live run with lead + recon and a pipe-backed supervisor.
+func chatFixture(t *testing.T) (*runScreen, *bufio.Reader) {
+	t.Helper()
+	evs := append(liveEvents(), events.NewAgentStarted("recon", "recon", "m", "lead"))
+	r := runningFixture(t, 120, 30, evs...)
+	sup, pr := pipeSupervisor(t)
+	r.sup = sup
+	r.render()
+	return r, bufio.NewReader(pr)
+}
+
+func applyDecision(t *testing.T, r *runScreen, ev *events.Event, seq uint64) {
+	t.Helper()
+	appendEvent(t, r, seq, ev)
+	r.poll(true)
+}
+
+func TestUnknownSlashSentAsText(t *testing.T) {
+	r, pr := chatFixture(t)
+	const text = "/admin returns 500 without auth"
+	r.ta.SetValue(text)
+	r.Update(teaKey("enter"))
+	if v := readVerb(t, pr); v != `{"type":"instruction","text":"`+text+`"}` {
+		t.Fatalf("verb = %s", v)
+	}
+}
+
+func TestSlashTabSeparator(t *testing.T) {
+	got, ok := parseSlash("/steer\trecon hi")
+	if !ok || got.name != "steer" || got.args != "recon hi" {
+		t.Fatalf("got %#v ok=%v", got, ok)
+	}
+}
+
+func TestSteerKeepsMultilineVerbatim(t *testing.T) {
+	agent, text, _, err := parseSteer("recon line one\n    indented\tTAB")
+	if err != nil || agent != "recon" || text != "line one\n    indented\tTAB" {
+		t.Fatalf("agent=%q text=%q err=%v", agent, text, err)
+	}
+}
+
+func TestBtwRequiresAt(t *testing.T) {
+	r, pr := chatFixture(t)
+	r.ta.SetValue("/btw reocn check X")
+	r.Update(teaKey("enter"))
+	if n := r.notices[len(r.notices)-1].Text; !strings.Contains(n, "/btw @agent") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, pr)
+}
+
+func TestSteerUnknownAgentRefused(t *testing.T) {
+	r, pr := chatFixture(t)
+	r.ta.SetValue("/steer ghost hi")
+	r.Update(teaKey("enter"))
+	n := r.notices[len(r.notices)-1].Text
+	if !strings.Contains(n, "ghost") || !strings.Contains(n, "lead, recon") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, pr)
+}
+
+func approvalFixture(t *testing.T) (*runScreen, *bufio.Reader) {
+	r, pr := chatFixture(t)
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-1", Agent: "lead",
+		Tool: "exec_command", Question: "approval required", Risk: "medium"}, 90)
+	return r, pr
+}
+
+func TestArmedApproveTwoKeys(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("y alone answered the decision")
+	}
+	if h := r.hint(); h != "approve · enter confirms" {
+		t.Fatalf("hint = %q", h)
+	}
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "decision" || v.ID != "op-1" || v.Decision != "approve" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+}
+
+func TestArmedKeyBecomesText(t *testing.T) {
+	r, pr := approvalFixture(t)
+	typeRun(r, "no, try X")
+	noVerb(t, pr)
+	if got := r.ta.Value(); got != "no, try X" {
+		t.Fatalf("box = %q", got)
+	}
+	if r.armed != nil || len(r.pendingDecisions()) != 1 {
+		t.Fatal("typing disturbed the pending decision")
+	}
+}
+
+func TestArmedEscDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	r.Update(teaKey("esc"))
+	r.Update(teaKey("enter"))
+	if r.armed != nil || r.ta.Value() != "" {
+		t.Fatal("esc left the action armed or text behind")
+	}
+	noVerb(t, pr)
+}
+
+func TestArmedStopAgentBecomesText(t *testing.T) {
+	r, pr := chatFixture(t)
+	for i, a := range r.snapshot().Agents {
+		if a.Name == "recon" {
+			r.railSel = i
+		}
+	}
+	typeRun(r, "xss in search")
+	noVerb(t, pr)
+	if got := r.ta.Value(); got != "xss in search" {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestFreeformAnswerOnlyFromAskingChat(t *testing.T) {
+	r, pr := chatFixture(t)
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.agentFilter = "recon"
+	r.ta.SetValue("slow down")
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "steer" && v.Type != "instruction" || v.Agent != "recon" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("the lead's question was answered from recon's chat")
+	}
+}
+
+func TestUnknownCommandHintListsAll(t *testing.T) {
+	r, _ := chatFixture(t)
+	r.ta.SetValue("/ ")
+	r.Update(teaKey("enter"))
+	n := r.notices[len(r.notices)-1].Text
+	for _, c := range runCommands {
+		if !strings.Contains(n, "/"+c.name) {
+			t.Fatalf("hint %q misses /%s", n, c.name)
+		}
 	}
 }

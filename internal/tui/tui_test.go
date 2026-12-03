@@ -1310,24 +1310,24 @@ func TestExtendAfterResetReadsTargetFromPriorRun(t *testing.T) {
 	}
 }
 
-// /btw targeting: explicit agent, @agent, bare text to the open chat, global
-// broadcast with no chat open, and unknown names refused with the roster.
+// /btw targeting: @agent only; a bare name or unknown agent is refused.
 func TestParseBtw(t *testing.T) {
 	roster := []string{"worker-1", "recon"}
 	cases := []struct {
-		args, filter string
-		agent, msg   string
-		wantErr      bool
+		args       string
+		agent, msg string
+		wantErr    bool
 	}{
-		{"@recon pivot to the blog", "worker-1", "recon", "pivot to the blog", false},
-		{"recon check the blog", "", "recon", "check the blog", false},
-		{"pivot now", "worker-1", "worker-1", "pivot now", false},
-		{"pivot now", "", "", "pivot now", false},
-		{"@ghost do things", "", "", "", true},
-		{"", "worker-1", "", "", true},
+		{"@recon pivot to the blog", "recon", "pivot to the blog", false},
+		{"@recon", "recon", "", false},
+		{"@recon a\n  b", "recon", "a\n  b", false},
+		{"recon check the blog", "", "", true},
+		{"pivot now", "", "", true},
+		{"@ghost do things", "", "", true},
+		{"", "", "", true},
 	}
 	for _, c := range cases {
-		agent, msg, err := parseBtw(c.args, c.filter, roster)
+		agent, msg, err := parseBtw(c.args, roster)
 		if c.wantErr {
 			if err == nil {
 				t.Fatalf("parseBtw(%q): want error", c.args)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,9 +168,10 @@ type runScreen struct {
 	tailPrev     os.FileInfo
 	tailOff      int64
 	confirmSeize bool
-	// confirmStopAgent names the agent pending an `x` stop confirm ("" = none):
-	// the same inline y/n pattern as confirmSeize, for ONE agent's pause verb.
-	confirmStopAgent string
+	// armed is the shortcut waiting for enter (y/n/digit on a decision, x on a
+	// rail row). A shortcut never fires on its own keypress: typing "no, try X"
+	// into an empty box must stay text.
+	armed *armedAction
 	// stopRequested is set once a seize verb went out, so the header shows
 	// "seizing" during the gap before the engine's stopped status lands.
 	stopRequested bool
@@ -180,9 +182,9 @@ type runScreen struct {
 	notices            []sysMsg
 	echoes             []Echo
 	echoBase           map[string]int // Delivered count per target before this screen's first echo to it
-	// armed is the launch echo (seedArmed), kept apart from echoes, which holds
+	// launchEcho is the launch echo (seedArmed), kept apart from echoes, which holds
 	// only what the operator typed mid-run.
-	armed      *Echo
+	launchEcho *Echo
 	quitScreen bool
 	// openRuns asks the model to open the runs panel once the view detaches
 	// (ctrl+r: switch to another run without stopping this one).
@@ -578,6 +580,56 @@ func (r *runScreen) budgetShownNow(now time.Time) float64 {
 // skipReveal ends a typing animation early. Any key or newer event does it.
 func (r *runScreen) skipReveal() { r.revealKey, r.revealChars = "", 0 }
 
+// armedAction is a one-key shortcut that enter confirms. key is the character
+// that armed it, replayed into the box if the operator keeps typing.
+type armedAction struct {
+	kind   string // "approve" | "deny" | "option" | "pause"
+	target string // decision id, or agent name for "pause"
+	option string // chosen option text for "option"
+	key    string
+	label  string
+}
+
+// fireArmed runs the armed action. A decision that was answered or replaced
+// while armed is refused rather than answered with a stale target.
+func (r *runScreen) fireArmed() {
+	a := r.armed
+	r.armed = nil
+	if a.kind == "pause" {
+		if r.sup == nil {
+			r.notice("no supervisor · stop not sent")
+		} else if err := r.sup.PauseAgent(a.target); err != nil {
+			r.notice(err.Error())
+		} else {
+			r.notice("stop sent · " + a.target + " pauses at its next gate")
+		}
+		return
+	}
+	if ds := r.pendingDecisions(); len(ds) == 0 || ds[0].ID != a.target {
+		r.notice("that decision is no longer pending")
+		return
+	}
+	decision := a.kind
+	if a.kind == "option" {
+		decision = a.option
+	}
+	r.sendDecision(a.target, decision, "once")
+}
+
+// isRunCommand reports whether name is a run-screen slash command (or alias);
+// anything else typed after a "/" is ordinary instruction text.
+func isRunCommand(name string) bool {
+	if name == "artifacts" {
+		return true
+	}
+	for _, c := range runCommands {
+		if c.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // acItem is one autocomplete suggestion: what is inserted and why.
 type acItem struct {
 	insert string
@@ -822,24 +874,22 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		return nil
 	}
 
-	// The per-agent stop confirm (`x` on a selected live rail row): same
-	// inline y/n pattern as the run-wide ctrl+s one, scoped to ONE agent.
-	if r.confirmStopAgent != "" {
-		switch key {
-		case "y", "Y":
-			name := r.confirmStopAgent
-			r.confirmStopAgent = ""
-			if err := r.sup.PauseAgent(name); err != nil {
-				r.notice(err.Error())
-			} else {
-				r.notice("stop sent · " + name + " pauses at its next gate")
-			}
+	// An armed shortcut: enter fires it, esc drops it, any printable key
+	// turns it into text — the armed key first, then the new one.
+	if r.armed != nil {
+		switch {
+		case key == "enter":
+			r.fireArmed()
 			return nil
-		case "n", "N", "esc":
-			r.confirmStopAgent = ""
-			r.notice("stop cancelled")
+		case key == "esc":
+			r.armed = nil
+			return nil
+		case msg.Text != "":
+			r.ta.SetValue(r.armed.key)
+			r.ta.CursorEnd()
+			r.armed = nil
+			return r.updatePrompt(msg)
 		}
-		return nil
 	}
 
 	// Decision gate: a pending approval/request_decision interrupt takes y/n
@@ -856,25 +906,25 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 			case key == "esc":
 				return nil
 			case len(first.Options) == 0 && (key == "y" || key == "Y"):
-				r.sendDecision(first.ID, "approve", "once")
+				r.armed = &armedAction{kind: "approve", target: first.ID, key: key, label: "approve"}
 				return nil
 			case len(first.Options) == 0 && (key == "n" || key == "N"):
-				r.sendDecision(first.ID, "deny", "once")
+				r.armed = &armedAction{kind: "deny", target: first.ID, key: key, label: "deny"}
 				return nil
 			default:
 				if n, ok := decisionDigit(key); ok && n >= 1 && n <= len(first.Options) {
-					r.sendDecision(first.ID, first.Options[n-1], "once")
+					r.armed = &armedAction{kind: "option", target: first.ID, option: first.Options[n-1], key: key, label: "option " + key}
 					return nil
 				}
 			}
 		}
 	}
 
-	// `x` asks before pausing the selected agent. A draft
+	// `x` arms a pause of the selected agent; enter confirms. A draft
 	// with text keeps the key for typing; a dead or missing selection is inert.
 	if key == "x" && draftEmpty {
 		if name, live := r.selectedLiveAgent(); live {
-			r.confirmStopAgent = name
+			r.armed = &armedAction{kind: "pause", target: name, key: key, label: "pause " + name}
 			return nil
 		}
 	}
@@ -1579,11 +1629,18 @@ func (r *runScreen) submit() tea.Cmd {
 	if raw != "" && strings.HasPrefix(raw, "/") {
 		cmd, ok := parseSlash(raw)
 		if !ok {
-			r.notice("commands: /pause /resume /seize /findings /report /new /help")
-			r.clearPrompt()
+			names := make([]string, len(runCommands))
+			for i, c := range runCommands {
+				names[i] = "/" + c.name
+			}
+			r.notice("commands: " + strings.Join(names, " "))
 			return nil
 		}
-		return r.runSlash(cmd)
+		if isRunCommand(cmd.name) {
+			return r.runSlash(cmd)
+		}
+		// Not a command of ours: a path or a pasted URL-ish line is the
+		// operator's instruction, sent verbatim below.
 	}
 
 	paths, text := extractPaths(raw)
@@ -1610,7 +1667,17 @@ func (r *runScreen) submit() tea.Cmd {
 	if len(r.chips) == 0 {
 		if decisions := r.pendingDecisions(); len(decisions) > 0 {
 			first := decisions[0]
-			if len(first.Options) == 0 && first.Tool == "request_decision" {
+			// Only the chat that was asked answers: the lead's question from
+			// the lead chat, a worker's from that worker's chat.
+			asked := first.Agent
+			if asked == "" {
+				asked = "lead"
+			}
+			here := r.agentFilter
+			if here == "" {
+				here = "lead"
+			}
+			if len(first.Options) == 0 && first.Tool == "request_decision" && asked == here {
 				r.sendFreeformDecision(first.ID, text)
 				return nil
 			}
@@ -1665,6 +1732,19 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 	}
 	r.clearPrompt()
 	snap := r.snapshot()
+	// The roster acRefresh offers: lead included. Typos are refused here
+	// instead of queueing for an agent that does not exist.
+	roster := make([]string, 0, len(snap.Agents))
+	for _, a := range snap.Agents {
+		roster = append(roster, a.Name)
+	}
+	unknown := func(agent string) bool {
+		if slices.Contains(roster, agent) {
+			return false
+		}
+		r.notice(fmt.Sprintf("no agent %q · live: %s", agent, strings.Join(roster, ", ")))
+		return true
+	}
 	switch c.name {
 	case "help":
 		// /help on the running screen is the keymap: the same overlay `?` opens.
@@ -1677,11 +1757,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		// /btw steers ONE agent without touching the run: the instruction
 		// queues on the engine's control channel and lands in that agent's
 		// next model call. Bare text goes to the open chat (or global).
-		roster := make([]string, 0, len(snap.Agents))
-		for _, a := range snap.Agents {
-			roster = append(roster, a.Name)
-		}
-		agent, msg, perr := parseBtw(c.args, r.agentFilter, roster)
+		agent, msg, perr := parseBtw(c.args, roster)
 		if perr != nil {
 			r.notice(perr.Error())
 			return nil
@@ -1725,6 +1801,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			r.notice(perr.Error())
 			return nil
 		}
+		if unknown(agent) {
+			return nil
+		}
 		if r.sup == nil {
 			r.notice("no supervisor · /steer not sent")
 			return nil
@@ -1748,6 +1827,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		agent := strings.TrimSpace(strings.TrimPrefix(c.args, "@"))
 		if agent == "" || agent == "lead" {
 			r.notice("usage: /stop-agent <agent> · ctrl+s stops the whole run, not one worker")
+			return nil
+		}
+		if unknown(agent) {
 			return nil
 		}
 		if r.sup == nil {
@@ -1787,6 +1869,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 				r.notice("/extend-worker budget must be a non-negative number")
 				return nil
 			}
+		}
+		if unknown(agent) {
+			return nil
 		}
 		if r.sup == nil {
 			r.notice("no supervisor · /extend-worker not sent")
@@ -2222,8 +2307,8 @@ func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
 }
 
 func (r *runScreen) hint() string {
-	if r.confirmStopAgent != "" {
-		return "stop " + r.confirmStopAgent + "? only that agent pauses · y / n"
+	if r.armed != nil {
+		return r.armed.label + " · enter confirms"
 	}
 	if r.confirmSeize {
 		return "stop the run? the in-flight call is cancelled · y / n"
@@ -2257,7 +2342,7 @@ func (r *runScreen) chipsRow() string {
 // seq 0, so it sorts before every event; a replay has no config and never gets
 // one, and a second call is a no-op so a rebuilt screen cannot duplicate it.
 func (r *runScreen) seedArmed() {
-	if r.armed != nil {
+	if r.launchEcho != nil {
 		return
 	}
 	task := strings.TrimSpace(r.cfg.Instruction)
@@ -2268,15 +2353,15 @@ func (r *runScreen) seedArmed() {
 	if r.cfg.StopWhenDone {
 		text += " · stops when done"
 	}
-	r.armed = &Echo{At: time.Now(), Text: text, Delivered: true}
+	r.launchEcho = &Echo{At: time.Now(), Text: text, Delivered: true}
 }
 
 // allEchoes is the armed echo (if any) followed by the operator's own.
 func (r *runScreen) allEchoes() []Echo {
-	if r.armed == nil {
+	if r.launchEcho == nil {
 		return r.echoes
 	}
-	return append([]Echo{*r.armed}, r.echoes...)
+	return append([]Echo{*r.launchEcho}, r.echoes...)
 }
 
 // opts assembles the render-layer view of the current animation state.
@@ -2316,31 +2401,31 @@ func (r *runScreen) transcriptWidth() int {
 	return r.w
 }
 
-// parseBtw splits "/btw [@]agent message": an explicit roster name (or @name)
-// targets that agent; bare text goes to the open chat's agent, or to the
-// global broadcast queue when no chat is open. Unknown names are refused with
-// the live roster — a typo must not sit in the queue forever.
-// A /btw with a bare roster name and NO message is the chat-switch shorthand
-// (the autocomplete's /btw @agent insert relies on it).
-func parseBtw(args, filter string, roster []string) (string, string, error) {
-	fields := strings.Fields(args)
-	if len(fields) == 0 {
-		return "", "", fmt.Errorf("usage: /btw [@]agent message · /btw message (open chat or lead)")
+// cutToken splits off the first whitespace-delimited token and drops only the
+// separator run after it: the rest is exactly what the operator typed.
+func cutToken(s string) (tok, rest string) {
+	s = strings.TrimLeft(s, " \t\r\n")
+	if i := strings.IndexAny(s, " \t\r\n"); i >= 0 {
+		return s[:i], strings.TrimLeft(s[i:], " \t\r\n")
 	}
-	known := make(map[string]bool, len(roster)+1)
-	known["lead"] = true
-	for _, n := range roster {
-		known[n] = true
+	return s, ""
+}
+
+// parseBtw splits "/btw @agent message". The @ is mandatory: without it a typo
+// like "/btw reocn check X" would broadcast "reocn check X" to the lead. Unknown
+// names are refused with the live roster. A bare "@agent" with no message is
+// the chat-switch shorthand (the autocomplete's insert relies on it).
+func parseBtw(args string, roster []string) (string, string, error) {
+	tok, rest := cutToken(args)
+	if !strings.HasPrefix(tok, "@") || tok == "@" {
+		return "", "", fmt.Errorf("usage: /btw @agent message")
 	}
-	first := strings.TrimPrefix(fields[0], "@")
-	if known[first] && (strings.HasPrefix(fields[0], "@") || len(fields) > 1) {
-		return first, strings.TrimSpace(strings.Join(fields[1:], " ")), nil
-	}
-	if strings.HasPrefix(fields[0], "@") {
+	name := strings.TrimPrefix(tok, "@")
+	if name != "lead" && !slices.Contains(roster, name) {
 		names := strings.Join(append([]string{"lead"}, roster...), ", ")
-		return "", "", fmt.Errorf("no agent %q · live: %s", first, names)
+		return "", "", fmt.Errorf("no agent %q · live: %s", name, names)
 	}
-	return filter, strings.TrimSpace(args), nil
+	return name, strings.TrimRight(rest, " \t\r\n"), nil
 }
 
 // parseSteer splits "/steer [!|--interrupt] <agent> <text>": the optional
@@ -2348,20 +2433,18 @@ func parseBtw(args, filter string, roster []string) (string, string, error) {
 // safe point instead of waiting for it to end (only set when that flag is
 // literally present — REQUIRED #2's "only if trivial" bar). Unlike /btw there
 // is no lead fallback: both agent and text are required, and "lead" is
-// refused — the ordinary prompt is the lead steer.
+// refused — the ordinary prompt is the lead steer. The text keeps its
+// newlines and indentation exactly.
 func parseSteer(args string) (agent, text string, interrupt bool, err error) {
-	fields := strings.Fields(args)
-	if len(fields) > 0 && (fields[0] == "!" || fields[0] == "--interrupt") {
+	tok, rest := cutToken(args)
+	if tok == "!" || tok == "--interrupt" {
 		interrupt = true
-		fields = fields[1:]
+		tok, rest = cutToken(rest)
 	}
-	if len(fields) < 2 {
-		return "", "", false, fmt.Errorf("usage: /steer [!|--interrupt] <agent> <text>")
-	}
-	agent = strings.TrimPrefix(fields[0], "@")
-	text = strings.TrimSpace(strings.Join(fields[1:], " "))
+	agent = strings.TrimPrefix(tok, "@")
+	text = strings.TrimRight(rest, " \t\r\n")
 	if agent == "" || text == "" {
-		return "", "", false, fmt.Errorf("usage: /steer <agent> <text> · both are required")
+		return "", "", false, fmt.Errorf("usage: /steer [!|--interrupt] <agent> <text>")
 	}
 	if agent == "lead" {
 		return "", "", false, fmt.Errorf("/steer targets a worker · the prompt box (or /btw with no agent) steers the lead")

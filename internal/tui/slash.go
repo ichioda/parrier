@@ -17,7 +17,10 @@ func parseSlash(s string) (slashCmd, bool) {
 		return slashCmd{}, false
 	}
 	body := strings.TrimPrefix(s, "/")
-	name, args, _ := strings.Cut(body, " ")
+	name, args := body, ""
+	if i := strings.IndexAny(body, " \t\n"); i >= 0 {
+		name, args = body[:i], body[i+1:]
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return slashCmd{}, false
