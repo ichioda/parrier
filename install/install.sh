@@ -88,6 +88,7 @@ case "$(uname -s 2>/dev/null)" in
     Linux|Darwin) : ;;
     *) die "this installer is for Linux and macOS. On Windows use install.ps1 (see parrier.udp.re)." ;;
 esac
+[ "$(uname -s)" = Darwin ] && note "on macOS, curl -fsSL https://parrier.udp.re/install-mac | sh also starts Docker and sets PATH"
 
 have docker || die "Docker is not installed. Install Docker Desktop or Docker Engine, then re-run."
 docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable. Start Docker, then re-run."
