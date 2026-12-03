@@ -339,6 +339,11 @@ func (r *runScreen) Update(msg tea.Msg) tea.Cmd {
 			return nil // no prompt is drawn in a replay, and the keymap hides the box
 		}
 		logKeyEvent("running", msg, true)
+		if a := r.armed; a != nil {
+			r.armed = nil
+			r.ta.SetValue(a.key)
+			r.ta.CursorEnd()
+		}
 		paths, rest := extractPaths(msg.Content)
 		for _, p := range paths {
 			r.addChip(p)
@@ -466,6 +471,7 @@ func (r *runScreen) poll(force bool) {
 // finding flash, budget tween, the delivery dots, and the detached-from-tail
 // counter.
 func (r *runScreen) track(snap Snapshot, now time.Time) {
+	r.dropStaleArmed(snap)
 	// Delivery dots follow instruction_delivered: per target, the oldest N
 	// echoes are delivered, N = the engine's cumulative count for that agent.
 	used := map[string]int{}
@@ -614,6 +620,24 @@ func (r *runScreen) fireArmed() {
 		decision = a.option
 	}
 	r.sendDecision(a.target, decision, "once")
+}
+
+// dropStaleArmed disarms an action whose decision was answered elsewhere or
+// whose agent is no longer live, so enter never fires on a vanished target.
+func (r *runScreen) dropStaleArmed(snap Snapshot) {
+	a := r.armed
+	if a == nil {
+		return
+	}
+	if a.kind == "pause" {
+		if name, live := r.selectedLiveAgent(); !live || name != a.target {
+			r.armed = nil
+		}
+		return
+	}
+	if ds := r.pendingDecisions(); len(ds) == 0 || ds[0].ID != a.target {
+		r.armed = nil
+	}
 }
 
 // isRunCommand reports whether name is a run-screen slash command (or alias);
@@ -804,6 +828,24 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 	// `?` opens the keymap and `!` the system drawer. On a screen with a box
 	// they only do so while the draft is empty: with text typed they are just
 	// characters in the instruction.
+	// An armed shortcut: enter fires it. Any other key drops it, and a key
+	// that types turns it into text (the armed key first, then the new one).
+	// This runs before every empty-box shortcut so ? ! [ ] cannot skip it.
+	if a := r.armed; a != nil {
+		if key == "enter" {
+			r.fireArmed()
+			return nil
+		}
+		r.armed = nil
+		if key == "esc" {
+			return nil
+		}
+		if msg.Text != "" {
+			r.ta.SetValue(a.key)
+			r.ta.CursorEnd()
+			return r.updatePrompt(msg)
+		}
+	}
 	draftEmpty := r.replay || strings.TrimSpace(r.ta.Value()) == ""
 	if draftEmpty && (key == "[" || key == "]") {
 		delta := -1
@@ -872,24 +914,6 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 			r.notice("stop cancelled")
 		}
 		return nil
-	}
-
-	// An armed shortcut: enter fires it, esc drops it, any printable key
-	// turns it into text — the armed key first, then the new one.
-	if r.armed != nil {
-		switch {
-		case key == "enter":
-			r.fireArmed()
-			return nil
-		case key == "esc":
-			r.armed = nil
-			return nil
-		case msg.Text != "":
-			r.ta.SetValue(r.armed.key)
-			r.ta.CursorEnd()
-			r.armed = nil
-			return r.updatePrompt(msg)
-		}
 	}
 
 	// Decision gate: a pending approval/request_decision interrupt takes y/n
@@ -1636,7 +1660,10 @@ func (r *runScreen) submit() tea.Cmd {
 			r.notice("commands: " + strings.Join(names, " "))
 			return nil
 		}
-		if isRunCommand(cmd.name) {
+		// A multi-line draft under an argument-less command is a message that
+		// happens to start with a command word: send it whole.
+		takesArgs := map[string]bool{"btw": true, "steer": true, "extend": true, "stop-agent": true, "extend-worker": true}
+		if isRunCommand(cmd.name) && (takesArgs[cmd.name] || !strings.Contains(raw, "\n")) {
 			return r.runSlash(cmd)
 		}
 		// Not a command of ours: a path or a pasted URL-ish line is the
@@ -1767,8 +1794,8 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			r.agentFilter = agent
 			r.jumpToTail()
 			who := agent
-			if who == "" {
-				who = "lead"
+			if agent == "lead" {
+				r.agentFilter = ""
 			}
 			r.notice("chat: " + who)
 			return nil
@@ -1786,9 +1813,6 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			return nil
 		}
 		who := agent
-		if who == "" {
-			who = "lead (broadcast)"
-		}
 		r.addEcho(agent, snap, msg)
 		r.notice("/btw sent to " + who + " · lands on its next model call")
 		return nil

@@ -1540,3 +1540,72 @@ func TestUnknownCommandHintListsAll(t *testing.T) {
 		}
 	}
 }
+
+func TestArmedPasteDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.PasteMsg{Content: "es, but skip the admin panel"})
+	if got := r.ta.Value(); got != "yes, but skip the admin panel" || len(r.pendingDecisions()) != 1 {
+		t.Fatalf("box = %q pending = %d", got, len(r.pendingDecisions()))
+	}
+	r.Update(teaKey("enter")) // sends the text as an instruction, never the approval
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "instruction" || v.Text != "yes, but skip the admin panel" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("decision was answered")
+	}
+}
+
+func TestArmedBackspaceDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	typeRun(r, "no")
+	if got := r.ta.Value(); got != "no" || r.armed != nil {
+		t.Fatalf("box = %q armed = %v", got, r.armed)
+	}
+	noVerb(t, pr)
+}
+
+func TestArmedQuestionMarkBecomesText(t *testing.T) {
+	r, _ := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if got := r.ta.Value(); got != "y?" || r.km.open {
+		t.Fatalf("box = %q keymap open = %v", got, r.km.open)
+	}
+}
+
+func TestArmedDropsWhenDecisionGone(t *testing.T) {
+	r, _ := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.state.ResolveDecision("op-1")
+	r.track(r.snapshot(), time.Now())
+	if r.armed != nil {
+		t.Fatal("armed action outlived its decision")
+	}
+}
+
+func TestMultilineArgLessCommandSentAsText(t *testing.T) {
+	r, pr := chatFixture(t)
+	const text = "/report\nmore text"
+	r.ta.SetValue(text)
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "instruction" || v.Text != text {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+}
+
+func TestBtwLeadSwitchesToLeadChat(t *testing.T) {
+	r, _ := chatFixture(t)
+	r.agentFilter = "recon"
+	r.ta.SetValue("/btw @lead")
+	r.Update(teaKey("enter"))
+	r.Update(teaKey("enter"))
+	if r.agentFilter != "" {
+		t.Fatalf("agentFilter = %q", r.agentFilter)
+	}
+}
