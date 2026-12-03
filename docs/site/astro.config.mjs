@@ -14,6 +14,7 @@ export default defineConfig({
 				alt: 'Parrier',
 			},
 			favicon: '/favicon.svg',
+			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/ichioda/parrier' }],
 			customCss: [
 				'@fontsource-variable/inter',
 				'@fontsource-variable/inter-tight',
