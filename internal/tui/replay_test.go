@@ -182,6 +182,8 @@ func TestReplayHeaderTagged(t *testing.T) {
 // The FINISHED card is the same one a live run gets: status, reason, cost,
 // turns, findings, artifacts — with replay wording instead of the attach hint.
 func TestReplayFinishedCardFields(t *testing.T) {
+	// The card wraps long paths; macOS temp dirs are long. Keep the run path short.
+	t.Setenv("TMPDIR", "/tmp")
 	dir := replayDir(t, "completed", finishedEvents(t)...)
 	// The artifacts line is the verbatim run path (~80 cells); the wider rail
 	// leaves 78 transcript columns at 120, which would ellipsize it — the

@@ -165,7 +165,7 @@ func TestEnsureFridaServerAlreadyRunning(t *testing.T) {
 	}
 	fetches := 0
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) {
 			fetches++
 			return nil, errors.New("must not download")
@@ -196,7 +196,7 @@ func TestEnsureFridaServerUnidentifiableLiveServer(t *testing.T) {
 		liveStat: liveStatLine(4999, 1000), uptime: "1709.07", now: 1000000,
 	}
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) { t.Fatal("must not download"); return nil, nil },
 		Ping:  func(context.Context) error { return nil },
 		Sleep: func(context.Context, time.Duration) bool { return true },
@@ -227,7 +227,7 @@ func TestEnsureFridaServerRestartsStaleLiveServer(t *testing.T) {
 	}
 	fetches := 0
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) {
 			fetches++
 			return nil, errors.New("must not download")
@@ -267,7 +267,7 @@ func TestEnsureFridaServerFailsWhenStaleServerSurvives(t *testing.T) {
 		staleVersion: "17.5.1", keepStale: true,
 	}
 	_, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) { return nil, errors.New("must not download") },
 		Ping:  func(context.Context) error { return nil },
 		Sleep: func(context.Context, time.Duration) bool { return true },
@@ -291,7 +291,7 @@ func TestEnsureFridaServerInstallsVerifiedBinary(t *testing.T) {
 	decompressed := ""
 	pings := 0
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) { return payload, nil },
 		Decompress: func(_ context.Context, xzPath, outPath string) error {
 			data, err := os.ReadFile(xzPath)
@@ -330,7 +330,7 @@ func TestEnsureFridaServerInstallsVerifiedBinary(t *testing.T) {
 func TestEnsureFridaServerRejectsBadChecksum(t *testing.T) {
 	fake := &fridaFakeADB{root: "0", arch: "x86", deviceVersion: "17.5.1"}
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: fake.run,
+		ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion,
 		Fetch:      func(context.Context, string) ([]byte, error) { return []byte("tampered"), nil },
 		Decompress: func(context.Context, string, string) error { t.Fatal("must not decompress"); return nil },
 		Ping:       func(context.Context) error { return errors.New("down") },
@@ -346,7 +346,7 @@ func TestEnsureFridaServerRejectsBadChecksum(t *testing.T) {
 
 func TestEnsureFridaServerRequiresRoot(t *testing.T) {
 	fake := &fridaFakeADB{root: "2000", arch: "x86_64"}
-	_, err := EnsureFridaServer(context.Background(), FridaOptions{ADB: "adb", Runner: fake.run})
+	_, err := EnsureFridaServer(context.Background(), FridaOptions{ADB: "adb", Runner: fake.run, HostVersion: pinnedHostVersion})
 	if err == nil || !strings.Contains(err.Error(), "not rooted") {
 		t.Fatalf("err=%v", err)
 	}
@@ -466,3 +466,7 @@ func TestEnsureFridaServerRejectsHostModuleMismatch(t *testing.T) {
 		t.Fatalf("host version checked %d times", calls)
 	}
 }
+
+// pinnedHostVersion keeps tests independent of the frida python module
+// installed on the machine running them.
+func pinnedHostVersion(context.Context) (string, error) { return frida.ServerVersion, nil }
