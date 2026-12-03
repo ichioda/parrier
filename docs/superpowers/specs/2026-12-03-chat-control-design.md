@@ -1,6 +1,6 @@
 # Chat control and chat page consistency
 
-**Status:** draft
+**Status:** in-progress
 **Date:** 2026-12-03
 **Owner:** george
 **Plan:** docs/superpowers/plans/2026-12-03-chat-control.md

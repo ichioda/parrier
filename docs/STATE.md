@@ -11,7 +11,7 @@ change that makes it false ([rules](../CONTRIBUTING.md#5-keep-the-state-true)).
 
 Specs that are draft, approved or in progress. Each line: spec link · status · owner.
 
-- [2026-12-03-chat-control-design.md](superpowers/specs/2026-12-03-chat-control-design.md) · draft · george
+- [2026-12-03-chat-control-design.md](superpowers/specs/2026-12-03-chat-control-design.md) · in-progress · george
 
 ## Known issues
 
