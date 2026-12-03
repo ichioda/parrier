@@ -69,7 +69,7 @@ paste your key and choose from the models it can reach. Keys, prices and per-rol
 models are saved for next time. Then paste a target, add a task if you want, press
 <kbd>Enter</kbd>.
 
-`parrier update` pulls new images. Full guide:
+`parrier update` installs the latest release. Full guide:
 [parrier.udp.re](https://parrier.udp.re/start/quick-start/). For scripts and CI, set
 `PARRIER_MODEL` and `PARRIER_API_KEY` instead.
 

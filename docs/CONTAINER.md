@@ -163,3 +163,4 @@ another's files.
 | `PARRIER_CAIDO_SIDECAR_PORT` | `.env` or shell | Pins the sidecar's host loopback port. Unset: a free port is chosen per run, so concurrent runs do not collide. |
 | `PARRIER_PROXY_REQUIRED` | `.env` or shell | Default on. A dynamic Android run stops before its first model call unless the device proxy and Caido CA are ready. `0` explores anyway. |
 | `PARRIER_CAIDO_TOKEN` | `.env` or shell | Caido API token. Optional; guest login otherwise. |
+| `PARRIER_NO_UPDATE_CHECK` | `.env` or shell | `1` turns off the console's start-up check, a plain GET of `parrier.udp.re/install` that sends nothing about you or your runs, and the "new version" popup it opens. Dev builds never check. |

@@ -215,7 +215,10 @@ docker network inspect parrier-sandbox-egress >/dev/null 2>&1 \
     || docker network create parrier-sandbox-egress >/dev/null
 
 case "${1:-}" in
-    update) exec docker compose -f "$compose" pull ;;
+    # Re-run the published installer: it rewrites the compose file with the
+    # new release's pinned tags, rewrites this launcher and pulls the images.
+    # Pulling alone would only refresh the tag already installed.
+    update) exec sh -c 'curl -fsSL https://parrier.udp.re/install | sh' ;;
     down)   exec docker compose -f "$compose" down ;;
 esac
 

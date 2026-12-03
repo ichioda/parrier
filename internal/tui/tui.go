@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"image/color"
 
+	"parrier/internal/agent"
 	"parrier/internal/config"
 	"parrier/internal/proxy"
 	"parrier/internal/report"
@@ -225,6 +226,10 @@ type model struct {
 	dockerErr    string
 	dockerSpin   spinner.Model
 	dockerChecks int
+	// version is this build; updateLatest is a newer published release while
+	// its popup is up ("" once dismissed or when there is none).
+	version      string
+	updateLatest string
 	// focused tracks the terminal's focus (ReportFocus): a blurred window
 	// stops the spinner tick so an unfocused console does not redraw.
 	focused  bool
@@ -349,6 +354,7 @@ func newModel(runsRoot string) *model {
 		dockerSpin:      spinner.New(spinner.WithSpinner(spinner.MiniDot)),
 		autoRun:         true, // full auto is the default; interactive is opt-in per launch
 		coverageProfile: "light",
+		version:         agent.Version,
 	}
 	m.ta.SetStyles(m.theme.ta) // on m.ta, not the local copy: textarea.Model is a value
 	m.syncTarget()
@@ -411,7 +417,7 @@ func (m *model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.ta.Focus(), textarea.Blink, func() tea.Msg { return tea.RequestBackgroundColor() }}
 	// Probe Docker up front: a dead daemon opens the gate modal instead of
 	// letting a run die on a late config_error.
-	cmds = append(cmds, probeDockerCmd())
+	cmds = append(cmds, probeDockerCmd(), checkUpdateCmd(m.version))
 	return tea.Batch(cmds...)
 }
 
@@ -428,6 +434,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg.(type) {
 	case dockerProbeMsg, dockerRetryMsg:
 		return m, m.dockerGateUpdate(msg)
+	}
+	if u, ok := msg.(updateMsg); ok {
+		m.updateLatest = u.latest
+		return m, nil
+	}
+	// The update popup is modal while it shows: a key or click dismisses it
+	// (ctrl+c still quits, which is how the operator goes to run the update).
+	if m.updateLatest != "" && m.running == nil && !m.dockerWait {
+		switch k := msg.(type) {
+		case tea.KeyPressMsg:
+			if k.Keystroke() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			m.updateLatest = ""
+			return m, nil
+		case tea.MouseClickMsg:
+			m.updateLatest = ""
+			return m, nil
+		}
 	}
 	if tick, ok := msg.(spinner.TickMsg); ok && tick.ID == m.dockerSpin.ID() {
 		var cmd tea.Cmd
@@ -747,6 +772,13 @@ func (m *model) View() tea.View {
 		v := tea.NewView(m.dockerGateView())
 		v.AltScreen = true
 		v.WindowTitle = "parrier · docker offline"
+		return v
+	}
+	if m.updateLatest != "" {
+		v := tea.NewView(m.updateView())
+		v.AltScreen = true
+		v.MouseMode = tea.MouseModeCellMotion // a click dismisses
+		v.WindowTitle = "parrier · update available"
 		return v
 	}
 	v := tea.NewView(m.render())
