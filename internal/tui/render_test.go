@@ -697,14 +697,15 @@ func TestTranscriptThinkingTailUsesClock(t *testing.T) {
 	applyEvents(t, st, 1,
 		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
 		events.NewAgentStarted("lead", "lead", "m"),
-		events.NewAgentMessage("lead", "starting"),
+		events.NewAgentStarted("recon", "worker", "m"),
+		events.NewAgentMessage("recon", "starting"),
 	)
 	snap := st.Snapshot()
 	now := time.Now().Add(125 * time.Second)
-	if d, ok := snap.Thinking("lead", now); !ok || d < 125*time.Second {
+	if d, ok := snap.Thinking("recon", now); !ok || d < 125*time.Second {
 		t.Fatalf("Thinking = %v,%v", d, ok)
 	}
-	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "lead", Now: now})
+	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
 	if !strings.Contains(dump, "thinking… 2m") || strings.Contains(dump, "125s") {
 		t.Fatalf("tail not on clock():\n%s", dump)
 	}
