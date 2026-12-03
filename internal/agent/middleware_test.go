@@ -441,3 +441,71 @@ func TestComposedLeadNudgeReturnsBothReminders(t *testing.T) {
 }
 
 var _ model.BaseModel[*schema.Message] = (*fakeModel)(nil)
+
+func deliveredGate(t *testing.T, replies int) (*gateModel, *fakeModel, *events.Controller, *steerInbox, *[]*events.Event) {
+	t.Helper()
+	ctrl := events.NewController(events.ControllerHooks{})
+	fm := &fakeModel{}
+	for i := 0; i < replies; i++ {
+		fm.replies = append(fm.replies, toolCallReply())
+	}
+	g := newGateModel(fm, ctrl, nil)
+	g.agentID = "recon"
+	g.inbox = &steerInbox{}
+	var got []*events.Event
+	g.emit = func(e *events.Event) { got = append(got, e) }
+	return g, fm, ctrl, g.inbox, &got
+}
+
+func TestGateEmitsDeliveredOnDrain(t *testing.T) {
+	g, _, ctrl, inbox, got := deliveredGate(t, 2)
+	ctrl.QueueInstructionFor("recon", "look at s3")
+	inbox.Push("and iam")
+	in := []*schema.Message{schema.UserMessage("go")}
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 || (*got)[0].Type != "instruction_delivered" || (*got)[0].Agent != "recon" || *(*got)[0].Count != 2 {
+		t.Fatalf("events: %+v", *got)
+	}
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("second call emitted: %+v", *got)
+	}
+}
+
+func TestRefusedCallKeepsSteer(t *testing.T) {
+	g, _, _, inbox, got := deliveredGate(t, 1)
+	g.turnLimit = 1
+	g.turns = 1
+	inbox.Push("steer me")
+	if _, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("go")}); !errors.Is(err, ErrAgentTurnLimit) {
+		t.Fatalf("err = %v", err)
+	}
+	if inbox.pendingCount() != 1 || len(*got) != 0 {
+		t.Fatalf("steer swallowed: pending=%d events=%d", inbox.pendingCount(), len(*got))
+	}
+}
+
+func TestDeliveredSteerStaysInHistory(t *testing.T) {
+	g, fm, _, inbox, _ := deliveredGate(t, 2)
+	in := []*schema.Message{schema.UserMessage("go")}
+	inbox.Push("pivot to graphql")
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range fm.lastInput() {
+		if strings.Contains(m.Content, "pivot to graphql") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("steer lost on call 2: %+v", fm.lastInput())
+	}
+}

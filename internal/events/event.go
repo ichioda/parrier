@@ -126,6 +126,9 @@ type Event struct {
 	Decision   string   `json:"decision,omitempty"`
 	Scope      string   `json:"scope,omitempty"`
 
+	// instruction_delivered
+	Count *int `json:"count,omitempty"`
+
 	// usage_updated / budget_updated
 	SpentUSD          *float64 `json:"spent_usd,omitempty"`
 	CapUSD            *float64 `json:"cap_usd,omitempty"`
@@ -189,6 +192,12 @@ func NewAgentStarted(name, role, model string, parent ...string) *Event {
 // NewAgentFinished builds agent_finished.
 func NewAgentFinished(name, status string) *Event {
 	return &Event{Type: "agent_finished", Name: name, Status: status}
+}
+
+// NewInstructionDelivered builds instruction_delivered: a model call just read
+// count queued operator messages for agent.
+func NewInstructionDelivered(agent string, count int) *Event {
+	return &Event{Type: "instruction_delivered", Agent: agent, Count: &count}
 }
 
 // NewAgentMessage builds agent_message.

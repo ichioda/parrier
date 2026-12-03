@@ -80,6 +80,8 @@ type gateModel struct {
 	lifecycle  terminator
 	maxChars   int
 	textOnly   int
+	// carried is operator text already delivered; prepare replays it each call.
+	carried    []string
 	historyMu  sync.Mutex
 	history    []*schema.Message
 	compaction bool
@@ -176,22 +178,23 @@ func (g *gateModel) TurnLimit() int {
 	return g.turnLimit
 }
 
-// turnLimitReached is checked after prepare increments turns and before the
-// provider call, so an exhausted worker does not pay for one more request.
+// turnLimitReached is checked before prepare (which counts the turn and drains
+// operator text), so a refused call neither pays for a request nor swallows a
+// steer. It reports whether the coming turn would exceed the ceiling.
 func (g *gateModel) turnLimitReached() bool {
 	g.limitMu.Lock()
 	defer g.limitMu.Unlock()
-	return g.turnLimit > 0 && g.turns > g.turnLimit
+	return g.turnLimit > 0 && g.turns+1 > g.turnLimit
 }
 
 func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	if g.meter != nil && g.meter.capReached(g.agentID) {
 		return nil, ErrBudgetCap
 	}
-	input := g.prepare(in)
 	if g.turnLimitReached() {
 		return nil, ErrAgentTurnLimit
 	}
+	input := g.prepare(in)
 	if g.privacy != nil {
 		input = maskMessages(input, g.privacy)
 	}
@@ -308,6 +311,9 @@ func (g *gateModel) Stream(ctx context.Context, in []*schema.Message, opts ...mo
 	if g.meter != nil && g.meter.capReached(g.agentID) {
 		return nil, ErrBudgetCap
 	}
+	if g.turnLimitReached() {
+		return nil, ErrAgentTurnLimit
+	}
 	if g.activity != nil {
 		g.activity()
 	}
@@ -334,7 +340,14 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	g.limitMu.Lock()
 	g.turns++
 	g.limitMu.Unlock()
+	// Operator text drained on earlier calls: the agent loop's own state never
+	// saw it, so replay it or the agent forgets the instruction next turn.
+	if len(g.carried) > 0 {
+		out = append(append([]*schema.Message(nil), out...),
+			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(g.carried, "\n\n")))
+	}
 	var extra []string
+	var operator []string
 	applied := 0
 	// Draining is NOT conditional on onApplied: only the "applied N"
 	// notification is. Workers and the reviewer set no callback — their
@@ -342,12 +355,14 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	if g.ctrl != nil {
 		if instructions := g.ctrl.TakeInstructionsFor(g.agentID); len(instructions) > 0 {
 			extra = append(extra, instructions...)
+			operator = append(operator, instructions...)
 			applied = len(instructions)
 		}
 	}
 	if g.inbox != nil {
 		for _, steer := range g.inbox.drain() {
 			extra = append(extra, "[OPERATOR STEER] "+steer)
+			operator = append(operator, "[OPERATOR STEER] "+steer)
 		}
 	}
 	if g.nudge != nil {
@@ -359,6 +374,12 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	if len(extra) > 0 {
 		out = append(append([]*schema.Message(nil), out...),
 			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(extra, "\n\n")))
+	}
+	if len(operator) > 0 {
+		g.carried = append(g.carried, operator...)
+		if g.emit != nil {
+			g.emit(events.NewInstructionDelivered(g.agentID, len(operator)))
+		}
 	}
 	if applied > 0 && g.onApplied != nil {
 		g.onApplied(applied)

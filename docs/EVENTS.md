@@ -50,6 +50,7 @@ in both modes.
 | `task_done` | `finding_id`, `title`, `severity`, `text` | Stop-when-done (`PARRIER_STOP_WHEN_DONE`): the lead called `task_done` citing a confirmed finding; `text` is its one-line reason. Followed by `scan_completed`. |
 | `scan_completed` | `executive_summary`, `methodology`, `technical_analysis` | Emitted when `finish_scan` succeeds. |
 | `coverage_recorded` | `surface`, `risk_area`, `outcome`, `evidence`, `needs_follow_up` | Outcome: `reported`\|`no_issue_found`\|`ruled_out`\|`not_applicable`\|`needs_follow_up`. When `PARRIER_COVERAGE_PROFILE` is not `light`, `finish_scan` requires a row like this for every surface × class the profile names (see [docs/RUNTIME.md](RUNTIME.md)); the event shape itself is unchanged by the profile. |
+| `instruction_delivered` | `agent`, `count` | Emitted when a model call reads queued operator text. |
 | `usage_updated` | `agent`, `spent_usd`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_hit_pct`, `elapsed_ms` | Per-agent cumulative, after every metered turn. |
 | `budget_updated` | `spent_usd`, `cap_usd`, `input_tokens`, `cached_input_tokens`, `cost_complete` | Run totals. `cost_complete=false` means pricing is unknown/partial. |
 | `run_finished` | `status`, `reason`, `elapsed_ms`, `totals` | Last event. Status: `completed`\|`max_turns`\|`seized`\|`budget_cap`\|`text_only_stop`\|`exited_error`. |
