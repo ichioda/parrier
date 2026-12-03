@@ -29,6 +29,12 @@ Specs that are draft, approved or in progress. Each line: spec link · status ·
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-03: macOS gets its own installer at `/install-mac`
+  (`install/install-macos.sh`): it starts Docker, handles zsh's PATH and notes
+  Apple Silicon emulation. Its compose file and launcher must equal
+  `install.sh`'s; `internal/repostate` checks it
+  ([spec](superpowers/specs/2026-12-03-macos-installer-design.md)).
+
 - 2026-12-03: Quality gates are `make check` locally, in CI and (as
   `make quick`) in a Claude Code Stop hook. Repo state is enforced by Go tests in
   `internal/repostate`, not a separate tool, so the gate runs anywhere Go runs.
