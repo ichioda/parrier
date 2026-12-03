@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,17 +86,14 @@ func TestHeadlessApprovalResumeViaControlLine(t *testing.T) {
 	server := script.server(t)
 	defer server.Close()
 
-	// Operator approves as soon as the run pauses. The write blocks on the
-	// control channel until the run loop awaits the decision, so writing it up
-	// front is safe.
+	// Operator approves the request by its id once decision_requested shows up
+	// on the output stream.
 	stdinReader, stdinWriter := io.Pipe()
-	go func() {
-		_, _ = stdinWriter.Write([]byte(`{"type":"decision","decision":"approve","scope":"once"}` + "\n"))
-	}()
 	defer stdinWriter.Close()
 
-	var out strings.Builder
-	opts := pricedOptions(t, &out, server.URL, 0)
+	var out lockedBuilder
+	opts := pricedOptions(t, new(strings.Builder), server.URL, 0)
+	opts.Stdout = &out
 	opts.Stdin = stdinReader
 	baseEnv := opts.Env
 	opts.Env = func(k string) string {
@@ -106,6 +105,24 @@ func TestHeadlessApprovalResumeViaControlLine(t *testing.T) {
 		}
 		return ""
 	}
+
+	go func() {
+		for i := 0; i < 600; i++ {
+			for _, line := range strings.Split(out.String(), "\n") {
+				var env struct {
+					Event struct {
+						Type string `json:"type"`
+						ID   string `json:"id"`
+					} `json:"event"`
+				}
+				if json.Unmarshal([]byte(line), &env) == nil && env.Event.Type == "decision_requested" && env.Event.ID != "" {
+					_, _ = stdinWriter.Write([]byte(`{"type":"decision","id":"` + env.Event.ID + `","decision":"approve","scope":"once"}` + "\n"))
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 
 	done := make(chan Result, 1)
 	go func() {
@@ -135,4 +152,23 @@ func TestHeadlessApprovalResumeViaControlLine(t *testing.T) {
 	if len(decodeTyped[map[string]any](t, evs, "scan_completed")) != 1 {
 		t.Fatalf("scan not completed after approval: %v", eventTypes(evs))
 	}
+}
+
+// lockedBuilder is a strings.Builder safe for the engine writing while a test
+// goroutine polls it.
+type lockedBuilder struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuilder) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuilder) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

@@ -155,15 +155,15 @@ func TestRailTreeCollapseAndDisclosure(t *testing.T) {
 	r.railSel = reconIdx
 	r.Update(teaKey("esc")) // leave the chat filter, keep the selection
 	r.Update(teaKey("x"))
-	if r.confirmStopAgent != "recon" {
-		t.Fatalf("x did not arm the confirm: %q", r.confirmStopAgent)
+	if r.armed == nil || r.armed.kind != "pause" || r.armed.target != "recon" {
+		t.Fatalf("x did not arm the pause: %+v", r.armed)
 	}
-	if hint := r.hint(); !strings.Contains(hint, "recon") || !strings.Contains(hint, "y / n") {
+	if hint := r.hint(); hint != "pause recon · enter confirms" {
 		t.Fatalf("stop hint = %q", hint)
 	}
-	r.Update(teaKey("y"))
-	if r.confirmStopAgent != "" {
-		t.Fatal("y did not clear the confirm")
+	r.Update(teaKey("enter"))
+	if r.armed != nil {
+		t.Fatal("enter did not clear the armed pause")
 	}
 	if n := r.notices[len(r.notices)-1].Text; !strings.Contains(n, "not running") {
 		t.Fatalf("y did not dispatch the per-agent pause verb: %q", n)
@@ -191,7 +191,7 @@ func TestRailShowsPerAgentFindingCount(t *testing.T) {
 	}
 
 	out := railDump(snap, nil)
-	for _, want := range []string{"recon · m (2)", "lead · m (1)"} {
+	for _, want := range []string{"recon · m 2 findings", "lead · m 1 finding"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rail missing count %q:\n%s", want, out)
 		}

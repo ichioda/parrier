@@ -188,3 +188,13 @@ func TestLeadLoopApprovalInterruptAndResume(t *testing.T) {
 		t.Fatal("lifecycle not finished after resume")
 	}
 }
+
+func TestResolveDecisionRejectsUnmatchedID(t *testing.T) {
+	l := &LeadLoop{pending: map[string]pendingInterrupt{"op-new": {EinoID: "e1", Kind: "approval"}}}
+	if _, _, _, ok := l.resolveDecision(OperatorItem{ID: "op-old", Kind: KindDecision, Decision: "approve"}); ok {
+		t.Fatal("unmatched id must not resolve")
+	}
+	if !l.HasPending("op-new") {
+		t.Fatal("op-new must stay pending")
+	}
+}

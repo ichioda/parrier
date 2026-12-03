@@ -461,7 +461,7 @@ func detailRow(tab detailTab, it detailItem, selected bool, th theme) string {
 // Every line is inert rail chrome: agent/disc stay -1 so no menu row can
 // masquerade as a clickable agent row — the old zero-value bug painted
 // lead-row rects over the tabs, so clicking a tab opened the lead's chat.
-func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme) []railLine {
+func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme, replay bool) []railLine {
 	var bar, rule strings.Builder
 	var segs []hitSeg
 	var items []detailItem
@@ -509,7 +509,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 	if len(items) == 0 {
 		empty := map[detailTab]string{
 			detailVulns: "no findings yet",
-			detailTodos: "no plan yet",
+			detailTodos: "nothing to do yet",
 			detailNotes: "no notes yet",
 		}[tab]
 		return append(lines, railLine{text: th.dimItalic.Render("  " + empty), agent: -1, disc: -1})
@@ -527,8 +527,11 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			agent: -1, disc: -1, id: hitDetailItem + strconv.Itoa(i),
 		})
 	}
-	hint := "[ ] tabs · o open"
-	if focused {
+	hint := "tab · [ ] tabs · o open"
+	if replay {
+		// Replay swallows every one of those keys; the arrows still move.
+		hint = "↑↓ move"
+	} else if focused {
 		hint = "↑↓ move · enter open · esc back"
 	}
 	if more := len(items) - end; more > 0 {
@@ -565,6 +568,21 @@ func (r *runScreen) openDetail() {
 	r.detail.body = it.Body
 	r.detail.scroll = 0
 	r.detail.notice = ""
+}
+
+// openFinding opens the findings-tab card for one finding id.
+func (r *runScreen) openFinding(id string) {
+	for _, f := range r.snapshot().Findings {
+		if f.ID == id {
+			it := findingDetail(f)
+			r.detail.open = true
+			r.detail.title = tabLabel(detailVulns) + " · " + it.Title
+			r.detail.body = it.Body
+			r.detail.scroll = 0
+			r.detail.notice = ""
+			return
+		}
+	}
 }
 
 func (d *detailModal) scrollBy(n int) { d.scroll += n }

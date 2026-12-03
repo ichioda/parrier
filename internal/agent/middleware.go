@@ -80,6 +80,9 @@ type gateModel struct {
 	lifecycle  terminator
 	maxChars   int
 	textOnly   int
+	// carried is operator text already delivered; prepare replays it each call.
+	// Touched only from the agent's loop goroutine.
+	carried    []carriedText
 	historyMu  sync.Mutex
 	history    []*schema.Message
 	compaction bool
@@ -176,22 +179,30 @@ func (g *gateModel) TurnLimit() int {
 	return g.turnLimit
 }
 
-// turnLimitReached is checked after prepare increments turns and before the
-// provider call, so an exhausted worker does not pay for one more request.
+// turnLimitReached is checked before prepare (which counts the turn and drains
+// operator text), so a refused call neither pays for a request nor swallows a
+// steer. It reports whether the coming turn would exceed the ceiling.
 func (g *gateModel) turnLimitReached() bool {
 	g.limitMu.Lock()
 	defer g.limitMu.Unlock()
-	return g.turnLimit > 0 && g.turns > g.turnLimit
+	return g.turnLimit > 0 && g.turns+1 > g.turnLimit
 }
 
 func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	if g.meter != nil && g.meter.capReached(g.agentID) {
 		return nil, ErrBudgetCap
 	}
-	input := g.prepare(in)
 	if g.turnLimitReached() {
 		return nil, ErrAgentTurnLimit
 	}
+	// Gate before prepare drains: a paused agent must not claim delivery of
+	// text the model has not read. The loop below re-gates each retry.
+	if g.ctrl != nil {
+		if err := g.ctrl.GateFor(ctx, g.agentID); err != nil {
+			return nil, err
+		}
+	}
+	input := g.prepare(in)
 	if g.privacy != nil {
 		input = maskMessages(input, g.privacy)
 	}
@@ -203,6 +214,15 @@ func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 			if err := g.ctrl.GateFor(ctx, g.agentID); err != nil {
 				return nil, err
 			}
+		}
+		// Text that arrived since the last request (an interrupt's steer, a
+		// message during a retry) rides the next request.
+		if ops := g.drainOperator(len(in)); len(ops) > 0 {
+			msg := []*schema.Message{schema.UserMessage("[USER INSTRUCTION] " + strings.Join(ops, "\n\n"))}
+			if g.privacy != nil {
+				msg = maskMessages(msg, g.privacy)
+			}
+			input = append(append([]*schema.Message(nil), input...), msg...)
 		}
 		if g.activity != nil {
 			g.activity()
@@ -308,6 +328,9 @@ func (g *gateModel) Stream(ctx context.Context, in []*schema.Message, opts ...mo
 	if g.meter != nil && g.meter.capReached(g.agentID) {
 		return nil, ErrBudgetCap
 	}
+	if g.turnLimitReached() {
+		return nil, ErrAgentTurnLimit
+	}
 	if g.activity != nil {
 		g.activity()
 	}
@@ -329,27 +352,35 @@ func (g *gateModel) register(ctx context.Context) (context.Context, func()) {
 	return g.ctrl.RegisterFor(ctx, g.agentID)
 }
 
+// carriedText is delivered operator text and len(in) when it was first given.
+type carriedText struct {
+	at   int
+	text string
+}
+
 func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	out := in
 	g.limitMu.Lock()
 	g.turns++
 	g.limitMu.Unlock()
-	var extra []string
-	applied := 0
-	// Draining is NOT conditional on onApplied: only the "applied N"
-	// notification is. Workers and the reviewer set no callback — their
-	// instructions used to sit in the queue forever because of the && here.
-	if g.ctrl != nil {
-		if instructions := g.ctrl.TakeInstructionsFor(g.agentID); len(instructions) > 0 {
-			extra = append(extra, instructions...)
-			applied = len(instructions)
+	// Operator text drained on earlier calls: the agent loop's own state never
+	// saw it, so replay each piece at the position it was first given (inside
+	// the cached prefix, never as the newest message).
+	if len(g.carried) > 0 {
+		replay := make([]*schema.Message, 0, len(out)+len(g.carried))
+		replay = append(replay, out...)
+		for n, c := range g.carried {
+			at := c.at + n // earlier replays already shifted the tail by n
+			if at > len(replay) {
+				at = len(replay)
+			}
+			replay = append(replay, nil)
+			copy(replay[at+1:], replay[at:])
+			replay[at] = schema.UserMessage("[USER INSTRUCTION] " + c.text)
 		}
+		out = replay
 	}
-	if g.inbox != nil {
-		for _, steer := range g.inbox.drain() {
-			extra = append(extra, "[OPERATOR STEER] "+steer)
-		}
-	}
+	extra := g.drainOperator(len(in))
 	if g.nudge != nil {
 		extra = append(extra, g.nudge(g.turns, g.maxTurns)...)
 	}
@@ -360,13 +391,43 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 		out = append(append([]*schema.Message(nil), out...),
 			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(extra, "\n\n")))
 	}
-	if applied > 0 && g.onApplied != nil {
-		g.onApplied(applied)
-	}
 	if g.compaction {
 		return Compact(out, g.maxChars)
 	}
 	return out
+}
+
+// drainOperator takes the operator text queued for this agent (controller
+// queue, then the worker inbox), remembers it in carried at position base,
+// and announces its delivery. prepare calls it once per Generate; the retry
+// loop calls it again so a steer or interrupt during a retry reaches the
+// next request instead of waiting for a later call.
+func (g *gateModel) drainOperator(base int) []string {
+	var operator []string
+	applied := 0
+	// Draining is NOT conditional on onApplied: only the "applied N"
+	// notification is. Workers and the reviewer set no callback.
+	if g.ctrl != nil {
+		if instructions := g.ctrl.TakeInstructionsFor(g.agentID); len(instructions) > 0 {
+			operator = append(operator, instructions...)
+			applied = len(instructions)
+		}
+	}
+	if g.inbox != nil {
+		for _, steer := range g.inbox.drain() {
+			operator = append(operator, "[OPERATOR STEER] "+steer)
+		}
+	}
+	if len(operator) > 0 {
+		g.carried = append(g.carried, carriedText{at: base, text: strings.Join(operator, "\n\n")})
+		if g.emit != nil {
+			g.emit(events.NewInstructionDelivered(g.agentID, len(operator)))
+		}
+	}
+	if applied > 0 && g.onApplied != nil {
+		g.onApplied(applied)
+	}
+	return operator
 }
 
 // withState appends the pinned [RUN STATE] block to the model-visible request.

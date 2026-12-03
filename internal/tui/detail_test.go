@@ -34,7 +34,7 @@ func TestDetailMenuTabsScopesAndModalCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	leadMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailVulns, 0, false, 20, r.th)
+	leadMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailVulns, 0, false, 20, r.th, false)
 	if got := len(detailItems(r.snapshot(), r.runDir, "", detailVulns)); got != 2 {
 		t.Fatalf("lead vulns=%d, want all findings", got)
 	}
@@ -75,7 +75,7 @@ func TestDetailTabBarIsHorizontalAndClickLands(t *testing.T) {
 	r.poll(true)
 
 	// The tab bar is ONE line: all three tabs side by side.
-	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, 20, r.th)
+	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, 20, r.th, false)
 	if len(menu) == 0 || len(stripANSI(menu[0].text)) == 0 {
 		t.Fatal("tab bar did not render")
 	}
@@ -242,7 +242,7 @@ func TestDetailEnterOpensAndCopies(t *testing.T) {
 	r := runningFixture(t, 120, 34, events.NewFinding(events.FindingRecorded{ID: "v1", Title: "XSS", Severity: "high", AgentName: "recon"}))
 	r.poll(true)
 	r.ta.SetValue("")
-	r.focus = paneInput
+	r.focus = paneTranscript // with the prompt focused, o is text
 	r.detailTab, r.detailIndex, r.detailFocus = detailVulns, 0, false
 	r.Update(tea.KeyPressMsg{Code: 'o'})
 	if !r.detail.open {

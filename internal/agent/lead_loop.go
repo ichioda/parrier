@@ -232,25 +232,6 @@ func (l *LeadLoop) Push(item OperatorItem) bool {
 	return true
 }
 
-// PushWithPreempt pushes an urgent lead steer and asks the current turn to
-// cancel at the next tool-call safe point, so the steer is seen now instead of
-// after the turn. The item is still durable (TurnLoop buffers it) if the turn
-// has already ended.
-func (l *LeadLoop) PushWithPreempt(item OperatorItem) bool {
-	l.mu.Lock()
-	loop := l.loop
-	l.mu.Unlock()
-	if loop != nil {
-		if ok, _ := loop.Push(item, adk.WithPreempt[OperatorItem, *schema.Message](adk.AfterToolCalls)); ok {
-			return true
-		}
-	}
-	l.mu.Lock()
-	l.queued = append(l.queued, item)
-	l.mu.Unlock()
-	return true
-}
-
 // Stop requests the loop to stop; options select graceful/immediate/skip.
 func (l *LeadLoop) Stop(opts ...adk.StopOption) {
 	l.mu.Lock()
@@ -316,9 +297,7 @@ func (l *LeadLoop) genResume(_ context.Context, _ *adk.TurnLoop[OperatorItem, *s
 				consumed = append(consumed, it)
 				// Additive: tell the TUI/NDJSON side the pending request is
 				// gone, so a polling render clears it even without replaying
-				// the whole decision. resolvedID is the id actually deleted
-				// from l.pending — the single-pending fallback in
-				// resolveDecision can resolve a different id than it.ID.
+				// the whole decision.
 				l.emit(events.NewDecisionResolved(resolvedID, it.Decision, it.Scope, "operator"))
 				continue
 			}
@@ -334,29 +313,27 @@ func (l *LeadLoop) genResume(_ context.Context, _ *adk.TurnLoop[OperatorItem, *s
 }
 
 // resolveDecision maps a decision item to the Eino interrupt id and the resume
-// value the interrupted tool expects. A decision whose id matches a pending
-// request wins; if exactly one interrupt is pending, an unmatched decision is
-// applied to it (the common single-prompt case). resolvedID is the pending
-// key actually consumed (it.ID on a direct match, or the sole pending id on
-// the fallback), so the caller can tell the operator-facing side which
-// request just closed even when it differs from it.ID.
+// value the interrupted tool expects. Only an id naming a pending request
+// resolves: an unmatched id is rejected, never applied to some other request
+// the operator did not see. resolvedID always equals it.ID on success.
 func (l *LeadLoop) resolveDecision(it OperatorItem) (einoID string, val any, resolvedID string, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	key := it.ID
-	if _, exists := l.pending[key]; !exists {
-		if len(l.pending) == 1 {
-			for k := range l.pending {
-				key = k
-			}
-		} else {
-			return "", nil, "", false
-		}
+	p, exists := l.pending[it.ID]
+	if !exists {
+		return "", nil, "", false
 	}
-	p := l.pending[key]
-	delete(l.pending, key)
+	delete(l.pending, it.ID)
 	l.savePendingLocked()
-	return p.EinoID, decisionValue(p.Kind, it), key, true
+	return p.EinoID, decisionValue(p.Kind, it), it.ID, true
+}
+
+// HasPending reports whether id names an unresolved decision/approval request.
+func (l *LeadLoop) HasPending(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.pending[id]
+	return ok
 }
 
 func (l *LeadLoop) prepareAgent(ctx context.Context, _ *adk.TurnLoop[OperatorItem, *schema.Message], _ []OperatorItem) (adk.Agent, error) {

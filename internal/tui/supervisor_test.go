@@ -807,7 +807,7 @@ func TestBtwVerbReachesChild(t *testing.T) {
 	if cmd := r.runSlash(slashCmd{name: "btw", args: "@worker-1 pivot to the s3 bucket"}); cmd != nil {
 		_ = cmd
 	}
-	if cmd := r.runSlash(slashCmd{name: "btw", args: "global nudge"}); cmd != nil {
+	if cmd := r.runSlash(slashCmd{name: "btw", args: "@lead global nudge"}); cmd != nil {
 		_ = cmd
 	}
 	if cmd := r.runSlash(slashCmd{name: "btw", args: "@ghost nope"}); cmd != nil {

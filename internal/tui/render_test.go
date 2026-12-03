@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -486,7 +487,7 @@ func TestFinishedCardFields(t *testing.T) {
 	opt := renderOpts{Width: 100, Frame: 0}
 	dump := plainText(renderFinishedCard(snap, newTheme(true), opt, "parrier_runs/run-x"))
 	for _, want := range []string{
-		"completed", "objective_met", "$1.2345", "3m12s", "29",
+		"completed", "objective_met", "$1.23", "3m12s", "29",
 		"120.0k in", "67%", "1 critical", "2 high", "parrier_runs/run-x",
 		"[e] extend", "[n] new run",
 	} {
@@ -608,14 +609,183 @@ func TestAgentIdentityRow(t *testing.T) {
 }
 
 // Cached input is already part of PromptTokens; adding it again would inflate
-// the header from 129K to 209K tokens.
+// the header from 129K to 209.0k tokens.
 func TestHeaderDoesNotDoubleCountCachedTokens(t *testing.T) {
 	snap := Snapshot{Agents: []AgentState{{
 		Name: "lead", Kind: KindLead, InputTokens: 120_000,
 		CachedInputTokens: 80_000, OutputTokens: 9_000,
 	}}}
 	header := strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 120}), "\n")
-	if !strings.Contains(header, "129K tok") || strings.Contains(header, "209K tok") {
+	if !strings.Contains(header, "129.0k tok") || strings.Contains(header, "209.0k tok") {
 		t.Fatalf("cached input was double counted: %q", header)
+	}
+}
+
+func TestFormatUSD(t *testing.T) {
+	for v, want := range map[float64]string{0.42: "$0.42", 0.0031: "$0.0031", 0: "$0.00", 12.5: "$12.50"} {
+		if got := formatUSD(v); got != want {
+			t.Errorf("formatUSD(%v) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestHeaderAndCardShareFormats(t *testing.T) {
+	snap := Snapshot{Cost: 0.0031, Agents: []AgentState{{Name: "lead", Kind: KindLead, InputTokens: 40_000, OutputTokens: 4_200}}}
+	th := newTheme(true)
+	header := stripANSI(strings.Join(renderHeader(snap, th, renderOpts{Width: 140, BudgetShown: 0.0031}), "\n"))
+	var card []string
+	for _, l := range renderFinishedCard(snap, th, renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"$0.0031", "4.2k"} {
+		if !strings.Contains(header, want) || !strings.Contains(c, want) {
+			t.Fatalf("want %q in both\nheader: %s\ncard: %s", want, header, c)
+		}
+	}
+}
+
+func TestTurnsCountLeadOnly(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewBudget(0.1, 10, 1, 0, nil), events.NewBudget(0.2, 10, 1, 0, nil),
+		events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1), events.NewUsage("recon", 0.1, 10, 1, 0, 0, 1))
+	snap := st.Snapshot()
+	h := stripANSI(strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 140, MaxTurns: 150}), "\n"))
+	if !strings.Contains(h, "1/150 turns") {
+		t.Fatalf("header: %s", h)
+	}
+}
+
+func TestCardUsesRunFinishedTotals(t *testing.T) {
+	snap := Snapshot{Totals: &events.Totals{InputTokens: 80000, CachedInputTokens: 30000, CacheHitPct: 37.5}}
+	var card []string
+	for _, l := range renderFinishedCard(snap, newTheme(true), renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"80.0k in", "30.0k cached (38%)"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("missing %q:\n%s", want, c)
+		}
+	}
+}
+
+func TestReplayTurnsPlural(t *testing.T) {
+	evs := append([]string{}, finishedEvents(t)...)
+	evs = append(evs[:6], append([]string{eventLine(t, 7, events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1))}, evs[6:]...)...)
+	r := replayScreen(t, replayDir(t, "completed", evs...))
+	header := strings.Split(stripANSI(r.render()), "\n")[0]
+	if !strings.Contains(header, "1 turn") || strings.Contains(header, "1 turns") {
+		t.Fatalf("header %q", header)
+	}
+}
+
+func TestThinkingClockUsesFormatDuration(t *testing.T) {
+	if got := clock(125 * time.Second); got != "2m05s" {
+		t.Fatalf("clock = %q", got)
+	}
+}
+
+func TestRailFindingSuffix(t *testing.T) {
+	if pluralFindings(1) != "1 finding" || pluralFindings(2) != "2 findings" {
+		t.Fatal("pluralFindings")
+	}
+}
+
+func TestTranscriptThinkingTailUsesClock(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "worker", "m"),
+		events.NewAgentMessage("recon", "starting"),
+	)
+	snap := st.Snapshot()
+	now := time.Now().Add(125 * time.Second)
+	if d, ok := snap.Thinking("recon", now); !ok || d < 125*time.Second {
+		t.Fatalf("Thinking = %v,%v", d, ok)
+	}
+	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
+	if !strings.Contains(dump, "thinking 2m") || strings.Contains(dump, "125s") {
+		t.Fatalf("tail not on clock():\n%s", dump)
+	}
+}
+
+func TestCardTotalsViaApply(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1, events.NewRunFinished(events.FinishCompleted, "done", 1000,
+		&events.Totals{SpentUSD: 1, InputTokens: 80000, CachedInputTokens: 30000, CacheHitPct: 37.5}))
+	var card []string
+	for _, l := range renderFinishedCard(st.Snapshot(), newTheme(true), renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"80.0k in", "30.0k cached (38%)"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("missing %q:\n%s", want, c)
+		}
+	}
+}
+
+// A running tool row is verb, one space, the argument cut with a single …, then
+// the clock: no padding gap, no second ellipsis after the cut.
+func TestToolRowSpacing(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewToolCall("lead", "exec_command", map[string]any{"command": "curl -s https://example.com/" + strings.Repeat("a", 300)}),
+	)
+	now := time.Now().Add(12 * time.Second)
+	_, lines := renderStr(t, st.Snapshot(), renderOpts{Now: now})
+	for _, l := range lines {
+		if l.Lane != LaneTool {
+			continue
+		}
+		row := strings.TrimRight(ansi.Strip(l.Text), " ")
+		if strings.Contains(strings.TrimLeft(row, " "), "  ") || strings.Count(row, "…") != 1 || !regexp.MustCompile(`… \d+(\.\d)?s$`).MatchString(row) {
+			t.Fatalf("tool row not on one grammar: %q", row)
+		}
+		return
+	}
+	t.Fatal("no tool row rendered")
+}
+
+// A thought and the answer after it are one turn: one speaker header.
+func TestThoughtAndAnswerOneHeader(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentThought("lead", "weighing the options"),
+		events.NewAgentMessage("lead", "going with recon"),
+	)
+	dump, _ := renderStr(t, st.Snapshot(), renderOpts{Now: time.Now()})
+	if n := strings.Count(dump, "lead · orchestrator"); n != 1 {
+		t.Fatalf("header appears %d times:\n%s", n, dump)
+	}
+}
+
+// Every activity row is `◷ <agent> thinking <clock>`: one row in a worker chat.
+func TestActivityRowSingleFormat(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "worker", "m"),
+		events.NewAgentMessage("recon", "starting"),
+	)
+	snap := st.Snapshot()
+	now := time.Now().Add(12 * time.Second)
+	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
+	if n := strings.Count(dump, "thinking"); n != 1 || !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s\b`).MatchString(dump) {
+		t.Fatalf("want one `◷ recon thinking 12s` row:\n%s", dump)
+	}
+	if got := ansi.Strip(agentThinking(snap, newTheme(true), "recon", now)); !regexp.MustCompile(`^◷ recon thinking 1\d(\.\d)?s$`).MatchString(got) {
+		t.Fatalf("agent line = %q", got)
+	}
+	if got := ansi.Strip(thinkingStatus(snap, newTheme(true), now)); !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s`).MatchString(got) {
+		t.Fatalf("status line = %q", got)
 	}
 }

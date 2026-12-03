@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -204,11 +205,14 @@ func TestSystemDrawerListsAllAndCloses(t *testing.T) {
 }
 
 // The delivery dot: ○ when the instruction is queued, ● once a later model turn
-// lands (the honest proxy — no drain event exists in events.ndjson).
+// reads it (instruction_delivered).
 func TestDeliveryDotTransitions(t *testing.T) {
 	r := systemRun(t)
 	r.skipReveal()
 	r.render()
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r.sup = sup
 	// Turn the fixture into a screen an instruction can be sent from.
 	if err := r.submitDraft("focus on the login form"); err != nil {
 		t.Fatalf("send: %v", err)
@@ -229,11 +233,16 @@ func TestDeliveryDotTransitions(t *testing.T) {
 		t.Fatal("the dot flipped without a model turn")
 	}
 
-	// The next budget_updated is a model turn: the dot flips, and stays flipped.
+	// instruction_delivered for the lead flips the dot; a model turn alone does not.
 	appendEvent(t, r, 100, &events.Event{Type: "budget_updated", SpentUSD: f64p(0.11)})
 	r.render()
+	if r.echoes[0].Delivered {
+		t.Fatal("a model turn alone flipped the dot")
+	}
+	appendEvent(t, r, 101, events.NewInstructionDelivered("lead", 1))
+	r.render()
 	if !r.echoes[0].Delivered {
-		t.Fatal("the dot did not flip on the next model turn")
+		t.Fatal("the dot did not flip on instruction_delivered")
 	}
 	if out := stripANSI(r.render()); !strings.Contains(out, "●") {
 		t.Fatalf("delivered dot missing:\n%s", out)

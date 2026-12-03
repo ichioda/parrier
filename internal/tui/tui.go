@@ -32,7 +32,6 @@ import (
 
 const (
 	footerLine    = "enter send · / commands · ctrl+r runs · esc interrupt · ? keys"
-	firstRunHint  = "paste a target · /model · enter · ? keys"
 	askTargetLine = "add a target: URL, host, android://pkg, or an app file"
 	askEmptyErr   = "enter a target: URL, host, android://pkg, or an app file"
 
@@ -1590,7 +1589,7 @@ func (m *model) modelChoice() string {
 func (m *model) launchLine(res TargetResult) string {
 	budget := "unbudgeted"
 	if m.capEffective() {
-		budget = fmt.Sprintf("budget: $%.2f", m.budget)
+		budget = "budget: " + formatUSD(m.budget)
 	}
 	return fmt.Sprintf("target: %s (mode: %s) · model: %s · %s · posture: %s%s · enter to launch",
 		res.Target, res.Mode, m.modelChoice(), budget, m.posture, m.launchTags())
@@ -2190,9 +2189,9 @@ func (m *model) budgetLabel() string {
 		return "unbudgeted"
 	}
 	if !m.capEffective() {
-		return fmt.Sprintf("$%.2f (unbudgeted · no prices set)", m.budget)
+		return formatUSD(m.budget) + " (unbudgeted · no prices set)"
 	}
-	return fmt.Sprintf("$%.2f", m.budget)
+	return formatUSD(m.budget)
 }
 
 // layout recomputes the centred column for the current terminal size.
@@ -2548,7 +2547,7 @@ func (m *model) settingsPart() screenPart {
 	if m.budget > 0 {
 		budget = "$" + strconv.FormatFloat(m.budget, 'f', -1, 64) + " cap"
 	}
-	unenforced := m.budget > 0 && !m.capEffective()
+	unenforced := m.budget > 0 && !m.noModel() && !m.capEffective()
 	if unenforced {
 		budgetSt = warn
 	}
@@ -2943,7 +2942,7 @@ func runGlyph(status string, th theme) (string, lipgloss.Style) {
 	case "failed", "error":
 		return "✗", th.styleErr
 	case "paused":
-		return "⏸", th.styleWarn
+		return "❚❚", th.styleWarn
 	case "seized", "stopped":
 		return "■", th.styleWarn
 	case "running", "live":
@@ -3086,7 +3085,7 @@ func formatCost(cost float64) string {
 	if cost <= 0 {
 		return "—"
 	}
-	return fmt.Sprintf("$%.3f", cost)
+	return formatUSD(cost)
 }
 
 // truncate shortens s to w terminal cells, ellipsis included. It is the

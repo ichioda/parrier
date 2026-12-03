@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -489,13 +490,14 @@ func TestDecisionBannerRendersAndKeysSend(t *testing.T) {
 	r.state.Apply(approval)
 
 	out := stripANSI(r.render())
-	for _, want := range []string{"lead/exec_command", "medium", "y approve", "n deny"} {
+	for _, want := range []string{"lead:", "exec_command", "medium", "y approve", "n deny"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("banner missing %q:\n%s", want, out)
 		}
 	}
 
 	r.Update(teaKey("y"))
+	r.Update(teaKey("enter"))
 	if got := r.state.PendingDecisions(); len(got) != 0 {
 		t.Fatalf("approval still pending after y: %#v", got)
 	}
@@ -513,6 +515,7 @@ func TestDecisionBannerRendersAndKeysSend(t *testing.T) {
 		t.Fatalf("decision banner missing question/options:\n%s", out)
 	}
 	r.Update(teaKey("1"))
+	r.Update(teaKey("enter"))
 	if got := r.state.PendingDecisions(); len(got) != 0 {
 		t.Fatalf("decision still pending after 1: %#v", got)
 	}
@@ -650,6 +653,14 @@ func TestSteerAndStopAgentSlashVerbsReachChild(t *testing.T) {
 	defer func() { _ = sup.Seize() }()
 
 	r := newRunScreen(cfg, sup, newTheme(true))
+	r.runDir = t.TempDir() // roster comes from the Apply below, not a child log
+	for i, ev := range []*events.Event{events.NewAgentStarted("lead", "lead", "m"), events.NewAgentStarted("worker-1", "worker-1", "m", "lead")} {
+		line, err := ev.MarshalLine(cfg.RunName, uint64(i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.state.Apply(line)
+	}
 
 	for _, args := range []string{"", "worker-1", "lead go faster"} {
 		if cmd := r.runSlash(slashCmd{name: "steer", args: args}); cmd != nil {
@@ -1265,5 +1276,572 @@ func TestRunningFooterStrings(t *testing.T) {
 	r.Update(teaKey("esc"))
 	if hint := r.hint(); !strings.HasPrefix(hint, runFooter) {
 		t.Fatalf("interrupted hint = %q, want %q", hint, runFooter)
+	}
+}
+
+func echoRun(t *testing.T, sup *Supervisor) *runScreen {
+	t.Helper()
+	r := runningFixture(t, 120, 30, events.NewRunStarted("run-x", "example.com", "m", "high", 10))
+	r.sup = sup
+	return r
+}
+
+func TestEchoDeliveredOnEvent(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := echoRun(t, sup)
+	for _, m := range []string{"alpha msg", "bravo msg"} {
+		if err := r.submitDraft(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "you  ● delivered") || !strings.Contains(out, "you  ○ queued") {
+		t.Fatalf("want one delivered and one queued:\n%s", out)
+	}
+	if !r.echoes[0].Delivered || r.echoes[1].Delivered {
+		t.Fatalf("delivered flags = %v %v, want oldest only", r.echoes[0].Delivered, r.echoes[1].Delivered)
+	}
+}
+
+func TestEchoIgnoresOtherAgentsDelivery(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := echoRun(t, sup)
+	r.agentFilter = "recon"
+	if err := r.submitDraft("look here"); err != nil {
+		t.Fatal(err)
+	}
+	appendEvent(t, r, 100, &events.Event{Type: "budget_updated", SpentUSD: f64p(0.1)})
+	appendEvent(t, r, 101, events.NewInstructionDelivered("lead", 5))
+	r.render()
+	if r.echoes[0].Delivered {
+		t.Fatal("another agent's delivery flipped the dot")
+	}
+	appendEvent(t, r, 102, events.NewInstructionDelivered("recon", 1))
+	r.render()
+	if !r.echoes[0].Delivered {
+		t.Fatal("recon delivery did not flip the dot")
+	}
+}
+
+func TestFailedSendAddsNoEcho(t *testing.T) {
+	sup := &Supervisor{cfg: RunConfig{RunsDir: t.TempDir(), RunName: "run-x"}, runName: "run-x", done: make(chan ExitResult, 1)}
+	r := echoRun(t, sup)
+	if err := r.submitDraft("hello"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.echoes) != 0 {
+		t.Fatalf("echoes = %d after a failed send", len(r.echoes))
+	}
+	found := false
+	for _, n := range r.notices {
+		if strings.Contains(n.Text, "child not running · instruction not sent") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("notice missing: %+v", r.notices)
+	}
+}
+
+func TestWriteVerbTimesOut(t *testing.T) {
+	sup, _ := pipeSupervisor(t) // nobody reads the read end
+	start := time.Now()
+	err := sup.SendInstruction(strings.Repeat("x", 1<<20))
+	if err == nil || !strings.Contains(err.Error(), "engine is not reading controls") {
+		t.Fatalf("err = %v, want not-reading error", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("write took %v", d)
+	}
+	// A partial line may be in the pipe: later writes must be refused fast.
+	start = time.Now()
+	err = sup.SendStopAgent("recon")
+	if err == nil || !strings.Contains(err.Error(), "engine is not reading controls") || time.Since(start) > time.Second {
+		t.Fatalf("second write err = %v after %v, want an immediate refusal", err, time.Since(start))
+	}
+}
+
+func TestEchoBaselineOnAttach(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := runningFixture(t, 120, 30, events.NewRunStarted("run-x", "example.com", "m", "high", 10),
+		events.NewInstructionDelivered("lead", 3))
+	r.sup = sup
+	r.render() // the attached screen has already read the file
+	if err := r.submitDraft("fresh msg"); err != nil {
+		t.Fatal(err)
+	}
+	if out := stripANSI(r.render()); !strings.Contains(out, "○ queued") || r.echoes[0].Delivered {
+		t.Fatalf("pre-attach deliveries marked the echo delivered:\n%s", out)
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	if out := stripANSI(r.render()); !strings.Contains(out, "● delivered") {
+		t.Fatalf("new delivery did not flip the dot:\n%s", out)
+	}
+}
+
+// --- typing never triggers an action ---
+
+func typeRun(r *runScreen, s string) {
+	for _, c := range s {
+		r.Update(tea.KeyPressMsg{Code: c, Text: string(c)})
+	}
+}
+
+// chatFixture is a live run with lead + recon and a pipe-backed supervisor.
+func chatFixture(t *testing.T) (*runScreen, *bufio.Reader) {
+	t.Helper()
+	evs := append(liveEvents(), events.NewAgentStarted("recon", "recon", "m", "lead"))
+	r := runningFixture(t, 120, 30, evs...)
+	sup, pr := pipeSupervisor(t)
+	r.sup = sup
+	r.render()
+	return r, bufio.NewReader(pr)
+}
+
+func applyDecision(t *testing.T, r *runScreen, ev *events.Event, seq uint64) {
+	t.Helper()
+	appendEvent(t, r, seq, ev)
+	r.poll(true)
+}
+
+func TestUnknownSlashSentAsText(t *testing.T) {
+	r, pr := chatFixture(t)
+	const text = "/admin returns 500 without auth"
+	r.ta.SetValue(text)
+	r.Update(teaKey("enter"))
+	if v := readVerb(t, pr); v != `{"type":"instruction","text":"`+text+`"}` {
+		t.Fatalf("verb = %s", v)
+	}
+}
+
+func TestSlashTabSeparator(t *testing.T) {
+	got, ok := parseSlash("/steer\trecon hi")
+	if !ok || got.name != "steer" || got.args != "recon hi" {
+		t.Fatalf("got %#v ok=%v", got, ok)
+	}
+}
+
+func TestSteerKeepsMultilineVerbatim(t *testing.T) {
+	agent, text, _, err := parseSteer("recon line one\n    indented\tTAB")
+	if err != nil || agent != "recon" || text != "line one\n    indented\tTAB" {
+		t.Fatalf("agent=%q text=%q err=%v", agent, text, err)
+	}
+}
+
+func TestBtwRequiresAt(t *testing.T) {
+	r, pr := chatFixture(t)
+	r.ta.SetValue("/btw reocn check X")
+	r.Update(teaKey("enter"))
+	if n := r.notices[len(r.notices)-1].Text; !strings.Contains(n, "/btw @agent") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, pr)
+}
+
+func TestSteerUnknownAgentRefused(t *testing.T) {
+	r, pr := chatFixture(t)
+	r.ta.SetValue("/steer ghost hi")
+	r.Update(teaKey("enter"))
+	n := r.notices[len(r.notices)-1].Text
+	if !strings.Contains(n, "ghost") || !strings.Contains(n, "lead, recon") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, pr)
+}
+
+func approvalFixture(t *testing.T) (*runScreen, *bufio.Reader) {
+	r, pr := chatFixture(t)
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-1", Agent: "lead",
+		Tool: "exec_command", Question: "approval required", Risk: "medium"}, 90)
+	return r, pr
+}
+
+func TestArmedApproveTwoKeys(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("y alone answered the decision")
+	}
+	if h := r.hint(); h != "approve · enter confirms" {
+		t.Fatalf("hint = %q", h)
+	}
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "decision" || v.ID != "op-1" || v.Decision != "approve" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+}
+
+func TestArmedKeyBecomesText(t *testing.T) {
+	r, pr := approvalFixture(t)
+	typeRun(r, "no, try X")
+	noVerb(t, pr)
+	if got := r.ta.Value(); got != "no, try X" {
+		t.Fatalf("box = %q", got)
+	}
+	if r.armed != nil || len(r.pendingDecisions()) != 1 {
+		t.Fatal("typing disturbed the pending decision")
+	}
+}
+
+func TestArmedEscDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	r.Update(teaKey("esc"))
+	r.Update(teaKey("enter"))
+	if r.armed != nil || r.ta.Value() != "" {
+		t.Fatal("esc left the action armed or text behind")
+	}
+	noVerb(t, pr)
+}
+
+func TestArmedStopAgentBecomesText(t *testing.T) {
+	r, pr := chatFixture(t)
+	for i, a := range r.snapshot().Agents {
+		if a.Name == "recon" {
+			r.railSel = i
+		}
+	}
+	typeRun(r, "xss in search")
+	noVerb(t, pr)
+	if got := r.ta.Value(); got != "xss in search" {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestFreeformAnswerOnlyFromAskingChat(t *testing.T) {
+	r, pr := chatFixture(t)
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.agentFilter = "recon"
+	r.ta.SetValue("slow down")
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "steer" && v.Type != "instruction" || v.Agent != "recon" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("the lead's question was answered from recon's chat")
+	}
+}
+
+func TestUnknownCommandHintListsAll(t *testing.T) {
+	r, _ := chatFixture(t)
+	r.ta.SetValue("/ ")
+	r.Update(teaKey("enter"))
+	n := r.notices[len(r.notices)-1].Text
+	for _, c := range runCommands {
+		if !strings.Contains(n, "/"+c.name) {
+			t.Fatalf("hint %q misses /%s", n, c.name)
+		}
+	}
+}
+
+func TestArmedPasteDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.PasteMsg{Content: "es, but skip the admin panel"})
+	if got := r.ta.Value(); got != "yes, but skip the admin panel" || len(r.pendingDecisions()) != 1 {
+		t.Fatalf("box = %q pending = %d", got, len(r.pendingDecisions()))
+	}
+	r.Update(teaKey("enter")) // sends the text as an instruction, never the approval
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "instruction" || v.Text != "yes, but skip the admin panel" {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("decision was answered")
+	}
+}
+
+func TestArmedBackspaceDisarms(t *testing.T) {
+	r, pr := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	typeRun(r, "no")
+	if got := r.ta.Value(); got != "no" || r.armed != nil {
+		t.Fatalf("box = %q armed = %v", got, r.armed)
+	}
+	noVerb(t, pr)
+}
+
+func TestArmedQuestionMarkBecomesText(t *testing.T) {
+	r, _ := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if got := r.ta.Value(); got != "y?" || r.km.open {
+		t.Fatalf("box = %q keymap open = %v", got, r.km.open)
+	}
+}
+
+func TestArmedDropsWhenDecisionGone(t *testing.T) {
+	r, _ := approvalFixture(t)
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.state.ResolveDecision("op-1")
+	r.track(r.snapshot(), time.Now())
+	if r.armed != nil {
+		t.Fatal("armed action outlived its decision")
+	}
+}
+
+func TestMultilineArgLessCommandSentAsText(t *testing.T) {
+	r, pr := chatFixture(t)
+	const text = "/report\nmore text"
+	r.ta.SetValue(text)
+	r.Update(teaKey("enter"))
+	var v controlVerb
+	if err := json.Unmarshal([]byte(readVerb(t, pr)), &v); err != nil || v.Type != "instruction" || v.Text != text {
+		t.Fatalf("verb = %#v err=%v", v, err)
+	}
+}
+
+func TestBtwLeadSwitchesToLeadChat(t *testing.T) {
+	r, _ := chatFixture(t)
+	r.agentFilter = "recon"
+	r.ta.SetValue("/btw @lead")
+	r.Update(teaKey("enter"))
+	r.Update(teaKey("enter"))
+	if r.agentFilter != "" {
+		t.Fatalf("agentFilter = %q", r.agentFilter)
+	}
+}
+
+// A finished run advertises only what works, and ctrl+s does nothing.
+func TestFinishedFooterAndPlaceholder(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 120, 30, liveEvents()...)
+	r.sup = sup
+	appendEvent(t, r, 6, events.NewRunFinished(events.FinishCompleted, "objective_met", 1000, nil))
+	out := stripANSI(r.render())
+	want := "e extend · n new run · v artifacts · q quit · ? keys"
+	if !strings.Contains(out, want) || r.hint() != want {
+		t.Fatalf("footer missing %q:\n%s", want, out)
+	}
+	if r.ta.Placeholder != "run finished · e extends it with a next step" {
+		t.Fatalf("placeholder = %q", r.ta.Placeholder)
+	}
+	r.Update(teaKey("ctrl+s"))
+	if r.confirmSeize || r.armed != nil {
+		t.Fatal("ctrl+s armed something on a finished run")
+	}
+	noVerb(t, bufio.NewReader(pr))
+}
+
+// Replay's card lists only the keys replay honors, in the live order, and the
+// rail does not advertise `o open`.
+func TestReplayCardKeyOrder(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp")
+	dir := replayDir(t, "completed", finishedEvents(t)...)
+	r := newReplayScreen(dir, newTheme(true), 140, 32)
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "[n] home · [v] artifacts · [q] quit") {
+		t.Fatalf("card key row missing:\n%s", out)
+	}
+	if strings.Contains(out, "o open") {
+		t.Fatalf("replay advertises o open:\n%s", out)
+	}
+}
+
+// A decision left open when the run finishes is moot: no banner, and y types.
+func TestFinishedRunDropsPendingDecision(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 120, 30, liveEvents()...)
+	r.sup = sup
+	appendEvent(t, r, 6, &events.Event{Type: "decision_requested", ID: "op-1", Agent: "lead",
+		Tool: "exec_command", Question: "approval required", Risk: "medium"})
+	appendEvent(t, r, 7, events.NewRunFinished(events.FinishCompleted, "objective_met", 1000, nil))
+	if out := stripANSI(r.render()); strings.Contains(out, "y approve") {
+		t.Fatalf("banner survives run_finished:\n%s", out)
+	}
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if r.armed != nil {
+		t.Fatal("y armed an approval on a finished run")
+	}
+	noVerb(t, bufio.NewReader(pr))
+}
+
+// The banner says the tool and the risk once even when the question already does.
+func TestDecisionBannerNoRepeat(t *testing.T) {
+	d := PendingDecision{ID: "op-1", Agent: "lead", Tool: "exec_command", Risk: "high",
+		Text: "approval required: exec_command (high)"}
+	got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200))
+	if strings.Count(got, "exec_command") != 1 || strings.Count(got, "high") != 1 {
+		t.Fatalf("banner repeats itself: %q", got)
+	}
+}
+
+// Enter on a finding row (and a click on it) opens that finding's detail modal.
+func TestFindingRowOpensDetail(t *testing.T) {
+	evs := append(liveEvents(), events.NewFinding(events.FindingRecorded{
+		ID: "F-1", Title: "Reflected XSS", Severity: "high", AgentName: "lead", Description: "payload echoed"}))
+	find := func(r *runScreen) (int, hitRect) {
+		r.skipReveal()
+		r.render()
+		for _, h := range r.hits.rects {
+			i, ok := hitIndex(h.id, hitTxLine)
+			if ok && i < len(r.lineKeys) && strings.HasPrefix(r.lineKeys[i], "finding:") {
+				return i, h
+			}
+		}
+		t.Fatal("no finding row carries a key")
+		return 0, hitRect{}
+	}
+	keyed := runningFixture(t, 120, 30, evs...)
+	idx, _ := find(keyed)
+	keyed.Update(teaKey("tab"))
+	keyed.focusLine = idx
+	keyed.Update(teaKey("enter"))
+	if !keyed.detail.open || !strings.Contains(keyed.detail.body, "F-1") {
+		t.Fatalf("enter did not open the finding: %+v", keyed.detail)
+	}
+	clicked := runningFixture(t, 120, 30, evs...)
+	_, rect := find(clicked)
+	clicked.Update(clickAt(rect.x+1, rect.y))
+	if !clicked.detail.open || !strings.Contains(clicked.detail.body, "F-1") {
+		t.Fatalf("click did not open the finding: %+v", clicked.detail)
+	}
+}
+
+// A question that names the tool but not the risk still shows the risk, once.
+func TestDecisionBannerKeepsRiskWhenQuestionOmitsIt(t *testing.T) {
+	d := PendingDecision{ID: "op-1", Agent: "lead", Tool: "exec_command", Risk: "high",
+		Text: "run exec_command on host"}
+	got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200))
+	if strings.Count(got, "exec_command") != 1 || strings.Count(got, "(high)") != 1 {
+		t.Fatalf("banner = %q", got)
+	}
+	d = PendingDecision{ID: "op-2", Agent: "lead", Tool: "", Risk: "high", Text: "go?"}
+	if got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200)); !strings.Contains(got, "(high)") {
+		t.Fatalf("empty tool dropped the risk: %q", got)
+	}
+}
+
+// Opening a finding while approve is armed must not let enter approve from the modal.
+func TestArmedApproveDoesNotFireFromFindingModal(t *testing.T) {
+	r, pr := approvalFixture(t)
+	applyDecision(t, r, events.NewFinding(events.FindingRecorded{
+		ID: "F-9", Title: "XSS", Severity: "high", AgentName: "lead"}), 91)
+	r.skipReveal()
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.render()
+	var rect hitRect
+	for _, h := range r.hits.rects {
+		if i, ok := hitIndex(h.id, hitTxLine); ok && i < len(r.lineKeys) && strings.HasPrefix(r.lineKeys[i], "finding:") {
+			rect = h
+			break
+		}
+	}
+	if rect.id == "" {
+		t.Fatal("no finding row")
+	}
+	r.Update(clickAt(rect.x+1, rect.y))
+	if !r.detail.open {
+		t.Fatal("modal did not open")
+	}
+	r.Update(teaKey("enter"))
+	noVerb(t, pr)
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("decision answered from inside the modal")
+	}
+}
+
+func slashRun(r *runScreen, cmd string) {
+	r.ta.SetValue(cmd)
+	r.Update(teaKey("enter"))
+}
+
+func TestResumeSlashResumesLiveRun(t *testing.T) {
+	r, pr := chatFixture(t)
+	slashRun(r, "/resume")
+	if v := readVerb(t, pr); !strings.Contains(v, `"type":"resume"`) {
+		t.Fatalf("verb = %s, want resume", v)
+	}
+	noVerb(t, pr)
+}
+
+func TestPauseSlashTwiceSendsOnePause(t *testing.T) {
+	r, pr := chatFixture(t)
+	slashRun(r, "/pause")
+	if v := readVerb(t, pr); !strings.Contains(v, `"type":"pause"`) {
+		t.Fatalf("verb = %s, want pause", v)
+	}
+	appendEvent(t, r, 200, events.NewStatus(events.StatusPaused))
+	r.poll(true)
+	slashRun(r, "/pause")
+	noVerb(t, pr)
+}
+
+func TestTypedTextKeepsLeadingNavKeys(t *testing.T) {
+	r, _ := chatFixture(t)
+	typeRun(r, "ok go")
+	if got := r.ta.Value(); got != "ok go" {
+		t.Fatalf("box = %q", got)
+	}
+	r.ta.SetValue("")
+	typeRun(r, "[x] check")
+	if got := r.ta.Value(); got != "[x] check" {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestFinishedWorkerRefusesMessages(t *testing.T) {
+	evs := append(liveEvents(), events.NewAgentStarted("recon", "recon", "m", "lead"), events.NewAgentFinished("recon", events.AgentCompleted))
+	r := runningFixture(t, 120, 30, evs...)
+	sup, pr := pipeSupervisor(t)
+	r.sup = sup
+	r.render()
+	rd := bufio.NewReader(pr)
+	r.agentFilter = "recon"
+	r.ta.SetValue("one more thing")
+	r.Update(teaKey("enter"))
+	slashRun(r, "/steer recon again")
+	slashRun(r, "/btw @recon again")
+	if len(r.echoes) != 0 {
+		t.Fatalf("echoes = %+v", r.echoes)
+	}
+	if n := r.notices[len(r.notices)-1].Text; !strings.Contains(n, "recon already finished") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, rd)
+}
+
+func TestFreeformDecisionEchoTakesNoDeliverySlot(t *testing.T) {
+	r, pr := chatFixture(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.ta.SetValue("the admin panel")
+	r.Update(teaKey("enter"))
+	r.ta.SetValue("focus on auth")
+	r.Update(teaKey("enter"))
+	if len(r.echoes) != 2 {
+		t.Fatalf("echoes = %+v", r.echoes)
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	r.render()
+	if !r.echoes[1].Delivered {
+		t.Fatal("the steer was not marked delivered")
+	}
+}
+
+func TestFreeformDecisionEchoDeliveredOnEngineResolve(t *testing.T) {
+	r, pr := chatFixture(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.ta.SetValue("the admin panel")
+	r.Update(teaKey("enter"))
+	r.render()
+	if r.echoes[0].Delivered {
+		t.Fatal("echo delivered on the console's optimistic resolve")
+	}
+	appendEvent(t, r, 100, events.NewDecisionResolved("op-q", "the admin panel", "once", "operator"))
+	r.render()
+	if !r.echoes[0].Delivered {
+		t.Fatal("engine decision_resolved did not deliver the echo")
 	}
 }

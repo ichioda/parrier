@@ -26,10 +26,10 @@ type controlLine struct {
 	Scope     string  `json:"scope"`
 	Turns     int     `json:"turns"`
 	BudgetUSD float64 `json:"budget_usd"`
-	// Interrupt requests that a lead steer preempt the current turn at the next
-	// safe point (WithPreempt(AfterToolCalls)) instead of waiting for the turn
-	// to end. A worker steer with interrupt is delivered via the worker's
-	// in-flight AgentTool context, not its inbox.
+	// Interrupt requests that a steer cancel the target agent's in-flight model
+	// call so the message is read at its next call instead of after the current
+	// one finishes. The text is still delivered through the controller queue
+	// (lead) or the worker's inbox; interrupt only shortens the wait.
 	Interrupt bool `json:"interrupt"`
 }
 
@@ -141,9 +141,17 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 		}
 		switch item.Kind {
 		case KindPause:
-			ctrl.Pause()
+			if item.Agent != "" {
+				ctrl.PauseAgent(item.Agent)
+			} else {
+				ctrl.Pause()
+			}
 		case KindResume:
-			ctrl.Resume()
+			if item.Agent != "" {
+				ctrl.ResumeAgent(item.Agent)
+			} else {
+				ctrl.Resume()
+			}
 		case KindSeize:
 			ctrl.Seize(item.Reason)
 		case KindDecision:
@@ -155,24 +163,33 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 				}
 				continue
 			}
+			// Never block: the run loop only reads decisionCh while parked on
+			// an interrupt, and a stuck send would starve pause/resume/seize.
 			select {
 			case decisionCh <- item:
-			case <-ctx.Done():
-				return
+			default:
+				if notice != nil {
+					notice("decision " + item.ID + " ignored · too many queued answers")
+				}
 			}
 		case KindSteer:
 			if item.targetsLead() {
+				ctrl.QueueInstructionFor("lead", item.Text)
 				if wantsPreempt(line) {
-					lead.PushWithPreempt(item)
-				} else {
-					lead.Push(item)
+					ctrl.InterruptFor("lead")
+				}
+				if notice != nil {
+					notice("steer queued for lead")
 				}
 			} else if workerReg != nil && workerReg.Steer(item.Agent, item.Text) {
+				if wantsPreempt(line) {
+					ctrl.InterruptFor(item.Agent)
+				}
 				if notice != nil {
 					notice("steer delivered to worker " + item.Agent)
 				}
 			} else if notice != nil {
-				notice("worker steer not delivered (unknown worker): " + item.Agent)
+				notice("worker steer not delivered (not running): " + item.Agent)
 			}
 		case KindStopAgent:
 			if workerReg != nil && workerReg.StopAgent(item.Agent) {
@@ -217,7 +234,7 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 // wantsPreempt reports whether a lead steer asked to preempt the current turn.
 // It is parsed off the raw line because OperatorItem is gob-persisted and the
 // preempt intent is a transport concern, not durable state: a steer that
-// preempts the live turn is simply pushed WithPreempt; once buffered it is an
+// preempts the live turn also calls InterruptFor; once buffered it is an
 // ordinary steer on resume.
 func wantsPreempt(line []byte) bool {
 	var c controlLine

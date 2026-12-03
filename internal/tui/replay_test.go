@@ -195,11 +195,11 @@ func TestReplayFinishedCardFields(t *testing.T) {
 	for _, want := range []string{
 		"status    completed",
 		"reason    objective_met",
-		"cost      $0.4200",
-		"turns     1",
+		"cost      $0.42",
+		"turns     0",
 		"1 critical",
 		dir,
-		"[n] welcome · [q] quit · [v] artifacts",
+		"[n] home · [v] artifacts · [q] quit",
 		"read-only replay",
 	} {
 		if !strings.Contains(out, want) {
@@ -599,5 +599,20 @@ func TestReplayFooterStrings(t *testing.T) {
 	live := replayScreen(t, replayDir(t, "running", finishedEvents(t)[:4]...))
 	if got := live.replayHintLine(); !strings.Contains(got, "esc back · ? keys · replay (live tail)") {
 		t.Fatalf("live-tail footer = %q", got)
+	}
+}
+
+func TestReplayRailAdvertisesNoSwallowedKeys(t *testing.T) {
+	dir := replayDir(t, "completed", finishedEvents(t)...)
+	r := newReplayScreen(dir, newTheme(true), 140, 32)
+	r.detailTab = detailVulns // has an item, so the hint row renders
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "IDOR") {
+		t.Fatalf("fixture has no item:\n%s", out)
+	}
+	for _, bad := range []string{"[ ] tabs", "o open"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("replay advertises %q:\n%s", bad, out)
+		}
 	}
 }

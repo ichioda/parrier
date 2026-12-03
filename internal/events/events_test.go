@@ -70,6 +70,7 @@ func TestEventShapesExact(t *testing.T) {
 		{"agent_finished", NewAgentFinished("lead", AgentCompleted), `{"type":"agent_finished","name":"lead","status":"completed"}`},
 		{"tool_result false ok", NewToolResult("exec", "c1", false, "boom"), `{"type":"tool_result","tool":"exec","call_id":"c1","ok":false,"summary":"boom"}`},
 		{"budget zero kept", NewBudget(0, 10, 0, 0, boolp(true)), `{"type":"budget_updated","spent_usd":0,"cap_usd":10,"input_tokens":0,"cached_input_tokens":0,"cost_complete":true}`},
+		{"instruction delivered", NewInstructionDelivered("lead", 1), `{"type":"instruction_delivered","agent":"lead","count":1}`},
 		{"coverage false kept", NewCoverage("s", "r", "reported", "e", false), `{"type":"coverage_recorded","surface":"s","risk_area":"r","outcome":"reported","evidence":"e","needs_follow_up":false}`},
 		{
 			"finding optional skipped",
@@ -359,5 +360,33 @@ func TestControllerRegisterAfterPauseIsCancelled(t *testing.T) {
 	case <-ctx2.Done():
 	default:
 		t.Fatal("registered a live call while seized")
+	}
+}
+
+func TestResumeAgentClearsOnlyThatAgent(t *testing.T) {
+	var statuses []string
+	c := NewController(ControllerHooks{OnStatus: func(s string) { statuses = append(statuses, s) }})
+	c.PauseAgent("a")
+	c.PauseAgent("b")
+	c.ResumeAgent("a")
+	c.mu.Lock()
+	a, b := c.agentPaused["a"], c.agentPaused["b"]
+	c.mu.Unlock()
+	if a || !b || c.Paused() || len(statuses) != 0 {
+		t.Fatalf("a=%v b=%v statuses=%v", a, b, statuses)
+	}
+}
+
+func TestInterruptForCancelsOnlyThatAgent(t *testing.T) {
+	c := NewController(ControllerHooks{})
+	ctxA, relA := c.RegisterFor(context.Background(), "a")
+	ctxB, relB := c.RegisterFor(context.Background(), "b")
+	defer relA()
+	defer relB()
+	if n := c.InterruptFor("a"); n != 1 {
+		t.Fatalf("n=%d", n)
+	}
+	if ctxA.Err() == nil || ctxB.Err() != nil {
+		t.Fatal("wrong agent cancelled")
 	}
 }

@@ -129,7 +129,7 @@ func TestTodoTabOrderProgressAndOverflow(t *testing.T) {
 		t.Fatalf("order = %q … %q, want in_progress first, done last", got[0].Tag, got[len(got)-1].Tag)
 	}
 
-	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, false, 8, newTheme(true))
+	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, false, 8, newTheme(true), false)
 	var dump []string
 	for _, l := range menu {
 		if w := ansi.StringWidth(l.text); w > railWidth {
@@ -154,7 +154,7 @@ func TestTodoTabOrderProgressAndOverflow(t *testing.T) {
 	if strings.Contains(text, "›") {
 		t.Fatalf("an unfocused panel must not draw a selection:\n%s", text)
 	}
-	focused := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, true, 8, newTheme(true))
+	focused := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, true, 8, newTheme(true), false)
 	if !strings.Contains(ansi.Strip(focused[3].text), "›") {
 		t.Fatalf("a focused panel must mark the selected row: %q", ansi.Strip(focused[3].text))
 	}

@@ -50,6 +50,7 @@ in both modes.
 | `task_done` | `finding_id`, `title`, `severity`, `text` | Stop-when-done (`PARRIER_STOP_WHEN_DONE`): the lead called `task_done` citing a confirmed finding; `text` is its one-line reason. Followed by `scan_completed`. |
 | `scan_completed` | `executive_summary`, `methodology`, `technical_analysis` | Emitted when `finish_scan` succeeds. |
 | `coverage_recorded` | `surface`, `risk_area`, `outcome`, `evidence`, `needs_follow_up` | Outcome: `reported`\|`no_issue_found`\|`ruled_out`\|`not_applicable`\|`needs_follow_up`. When `PARRIER_COVERAGE_PROFILE` is not `light`, `finish_scan` requires a row like this for every surface × class the profile names (see [docs/RUNTIME.md](RUNTIME.md)); the event shape itself is unchanged by the profile. |
+| `instruction_delivered` | `agent`, `count` | Emitted when a model call reads queued operator text. |
 | `usage_updated` | `agent`, `spent_usd`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_hit_pct`, `elapsed_ms` | Per-agent cumulative, after every metered turn. |
 | `budget_updated` | `spent_usd`, `cap_usd`, `input_tokens`, `cached_input_tokens`, `cost_complete` | Run totals. `cost_complete=false` means pricing is unknown/partial. |
 | `run_finished` | `status`, `reason`, `elapsed_ms`, `totals` | Last event. Status: `completed`\|`max_turns`\|`seized`\|`budget_cap`\|`text_only_stop`\|`exited_error`. |
@@ -77,7 +78,7 @@ One JSON object per line; malformed or unknown lines are logged as an
 | `type` | Fields | Effect |
 |---|---|---|
 | `pause` | `agent` (optional) | Blocks the next model call AND every tool dispatch. With `agent`, pauses only that agent. Emits `run_status_changed{paused}`. |
-| `resume` | — | Releases the pause gate, emits `{live}`. |
+| `resume` | `agent` (optional) | Releases the pause gate, emits `{live}`. With `agent`, releases only that agent's pause and emits no status change. |
 | `seize` | `reason` | Stops at the next gate. Emits `{stopped}` + `run_finished{seized}`; exit code 3. |
 | `instruction` | `text`, `agent` (optional) | v2 alias of `steer`. Queued; drained into the next model request of the lead (or the named agent) as `[USER INSTRUCTION] {text}`. Ack: `applied N orchestrator instruction(s)`. |
 
@@ -96,8 +97,8 @@ silently dropped.
 
 | `type` | Fields | Effect |
 |---|---|---|
-| `steer` | `agent` (default `lead`), `text`, `interrupt` (bool) | Injects operator direction. A lead steer rides the next lead turn; `interrupt:true` preempts the current turn at the next safe point. A worker steer lands in that worker's inbox and is read at its next model call — it never kills the run (replaces the v2 global instruction queue, which any agent could drain). Delivery is acked via `agent_message` (`agent: "control"`); there is no dedicated `agent_steered` event. |
-| `decision` | `id`, `decision` (`approve`\|`deny`\|option id), `scope` (`once`\|`session`, default `once`), `reason` | Resolves a pending `decision_requested`/approval. The request-id↔interrupt correlation is persisted in `.state/pending_interrupts.json`; `scope:session` ("don't ask again this run") is tracked in memory only and does not survive a process restart. |
+| `steer` | `agent` (default `lead`), `text`, `interrupt` (bool) | Injects operator direction. A lead steer is queued and read at the lead's next model call (also while paused, delivered once on resume). A worker steer lands in that worker's inbox and is read at its next model call; it is refused (`not delivered`) when the worker is not running. `interrupt:true` additionally cancels the target's in-flight model call so the message is read sooner — it never kills the run (replaces the v2 global instruction queue, which any agent could drain). Delivery is acked via `agent_message` (`agent: "control"`); there is no dedicated `agent_steered` event. |
+| `decision` | `id`, `decision` (`approve`\|`deny`\|option id), `scope` (`once`\|`session`, default `once`), `reason` | Resolves a pending `decision_requested`/approval. `id` is required and must name a pending request; an unmatched id is ignored with a `control` notice (it is never applied to another request). The request-id↔interrupt correlation is persisted in `.state/pending_interrupts.json`; `scope:session` ("don't ask again this run") is tracked in memory only and does not survive a process restart. |
 | `extend` | `agent` (worker), `turns`, `budget_usd` | Raises that worker's runtime turn ceiling (`gateModel`) and/or per-agent spend cap (`meter`) live. Delivery is acked via `agent_message` (`agent: "control"`). Runtime-only: it is not persisted across a restart, and Eino's `MaxIterations` fixed at spawn remains an absolute ceiling (default workers are MaxInt32, so the runtime limit is effective). `lead` is rejected. TUI alias: `/extend-worker <agent> <turns> [budget]`. |
 | `stop_agent` | `agent` (worker) | Cancels that worker's in-flight call; the worker keeps its history and can be re-activated. |
 

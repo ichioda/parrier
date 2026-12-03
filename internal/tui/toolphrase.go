@@ -165,8 +165,8 @@ func toolTitle(th theme, name string, args map[string]any, room int) string {
 	verb, object := toolPhrase(name, args)
 	out := th.body.Render(verb)
 	if object = maskSecrets(object); object != "" {
-		if left := room - ansi.StringWidth(verb) - 2; left >= 6 {
-			out += "  " + th.dim.Render(ansi.Truncate(object, left, "…"))
+		if left := room - ansi.StringWidth(verb) - 1; left >= 6 {
+			out += " " + th.dim.Render(ansi.Truncate(object, left, "…"))
 		}
 	}
 	return out

@@ -68,21 +68,20 @@ const (
 // not echo instructions back, so the transcript carries them from here — seq is
 // the event sequence number at send time, i.e. where the block belongs.
 //
-// Delivered is the operator's delivery dot. The engine publishes NO drain event
-// (Controller.TakeInstructions is controller state and writes only
-// messages.json, never events.ndjson), so this is a proxy and it is labelled as
-// one: Turn is the model-turn counter at send time, and the dot flips when a
-// later model turn lands. See runScreen.track for the ceiling.
+// Delivered is the delivery dot: the engine's instruction_delivered count for
+// the target covers this echo (see runScreen.track).
 type Echo struct {
 	Seq  uint64
 	At   time.Time
 	Text string
-	Turn int
 	// Agent is the instruction's target: "" = the whole run (global), a name
 	// = that agent's chat. The echo renders inside that agent's filtered view
 	// only, with the target named in the header.
 	Agent     string
 	Delivered bool
+	// Decision is the request id when this echo answers a decision rather than
+	// steers an agent; such echoes take no instruction_delivered slot.
+	Decision string
 }
 
 // Lane is the row family of one transcript line. The viewport gutter draws the
@@ -403,6 +402,12 @@ func buildBlocks(view []TimelineItem, snap Snapshot) []chatBlock {
 		}
 		switch it.Kind {
 		case ItemMessage, ItemFinding, ItemThought:
+			// The answer that follows its own thought is the same turn.
+			if it.Kind == ItemMessage && !it.Echo && cur != nil && !cur.op && cur.agent == it.Agent &&
+				cur.items[len(cur.items)-1].Kind == ItemThought {
+				cur.items = append(cur.items, it)
+				continue
+			}
 			flush()
 			cur = &chatBlock{agent: it.Agent, kind: kind, op: it.Echo, items: []TimelineItem{it}}
 		case ItemTool:
@@ -492,9 +497,8 @@ func renderTranscript(snap Snapshot, th theme, opt renderOpts) []Line {
 			if len(out) > 0 {
 				out = append(out, Line{Text: ""})
 			}
-			elapsed := fmt.Sprintf(" %.0fs", max(d.Seconds(), 0))
 			out = append(out, Line{
-				Text: th.dimItalic.Render(spin + " thinking…" + elapsed),
+				Text: activityRow(th, agentKindOf(snap, opt.ViewAgent), opt.ViewAgent, d),
 				Lane: LaneActivity, Agent: opt.ViewAgent,
 			})
 		}
@@ -676,7 +680,7 @@ func dropSystemRows(ls []Line) []Line {
 // toolRun is the sequence-group scan: how many consecutive settled calls of the
 // same tool start at i, if that run is long enough to be collapsed. Only calls
 // that resolved to a CompletedCall join a group — an active call is never folded
-// away, and an orphan result keeps its honest "(result only)" row.
+// away, and an orphan result keeps its honest "(orphan result)" row.
 func toolRun(tl []TimelineItem, i int, done map[string]CompletedCall) []TimelineItem {
 	if _, ok := groupableCall(tl[i], done); !ok {
 		return nil
@@ -782,9 +786,9 @@ func echoBlock(th theme, it TimelineItem, contentW int) []Line {
 		head += th.dim.Render(" → ") + th.styleLead.Bold(true).Render(displayName(it.Agent))
 	}
 	if it.Delivered {
-		head += "  " + th.styleLead.Render("●")
+		head += "  " + th.styleLead.Render("● delivered")
 	} else {
-		head += "  " + th.dim.Render("○")
+		head += "  " + th.dim.Render("○ queued")
 	}
 	out := []Line{{
 		Text: head,
@@ -864,7 +868,11 @@ func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]Comple
 		case opt.Compact:
 			text += th.dim.Render(" …")
 		case elapsed != "":
-			text += th.dim.Render(" … " + elapsed)
+			if strings.HasSuffix(ansi.Strip(text), "…") {
+				text += th.dim.Render(" " + elapsed) // the cut object is the ellipsis
+			} else {
+				text += th.dim.Render(" … " + elapsed)
+			}
 		default:
 			text += th.dim.Render(" …")
 		}
@@ -1032,6 +1040,8 @@ func highlightJSONKeys(th theme, line string) string {
 	})
 }
 
+const findingKeyPrefix = "finding:"
+
 // findingCard is one finding row: a severity-colored border cell, the badge and
 // the title in text. No fill, no reverse video — the spec's law leaves color in
 // foreground, borders and glyphs only.
@@ -1054,7 +1064,11 @@ func findingCard(th theme, it TimelineItem, kind AgentKind, contentW int, flash 
 			body += th.dim.Render("  " + displayName(it.Agent))
 		}
 	}
-	return []Line{{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}}
+	row := Line{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}
+	if it.FindingID != "" {
+		row.Key = findingKeyPrefix + it.FindingID // enter or a click opens its detail
+	}
+	return []Line{row}
 }
 
 // severityStyle maps a finding severity onto its badge color.
@@ -1084,9 +1098,9 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 	if capUSD <= 0 {
 		capUSD = opt.ConfigBudget
 	}
-	cost := fmt.Sprintf("$%.2f", opt.BudgetShown)
+	cost := formatUSD(opt.BudgetShown)
 	if capUSD > 0 {
-		cost += fmt.Sprintf(" / $%.2f ", capUSD) + renderBudgetBar(th, opt.BudgetShown, capUSD)
+		cost += " / " + formatUSD(capUSD) + " " + renderBudgetBar(th, opt.BudgetShown, capUSD)
 	} else {
 		// No cap: say what the meter actually is, not a disabled knob.
 		cost += " · unbudgeted"
@@ -1097,8 +1111,8 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 	for _, a := range snap.Agents {
 		totalTokens += a.InputTokens + a.OutputTokens
 	}
-	tokens := formatTokens(totalTokens)
-	turns := fmt.Sprintf("%d turns", snap.Turns)
+	tokens := humanTokens(totalTokens) + " tok"
+	turns := pluralTurns(snap.Turns)
 	if opt.MaxTurns > 0 {
 		turns = fmt.Sprintf("%d/%d turns", snap.Turns, opt.MaxTurns)
 	}
@@ -1171,17 +1185,34 @@ func targetOrRun(snap Snapshot) string {
 	return snap.RunID
 }
 
-// formatTokens renders a token count compactly: 1.2M above a million, 128K
-// below, raw under a thousand.
-func formatTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM tok", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%dK tok", n/1_000)
-	default:
-		return fmt.Sprintf("%d tok", n)
+// formatUSD is the one money format: cents, or four decimals under a cent.
+func formatUSD(v float64) string {
+	if v > 0 && v < 0.01 {
+		return fmt.Sprintf("$%.4f", v)
 	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
+func pluralFindings(n int) string {
+	if n == 1 {
+		return "1 finding"
+	}
+	return fmt.Sprintf("%d findings", n)
+}
+
+func pluralTurns(n int) string {
+	if n == 1 {
+		return "1 turn"
+	}
+	return fmt.Sprintf("%d turns", n)
+}
+
+// clock is a thinking clock: formatDuration, never empty.
+func clock(d time.Duration) string {
+	if s := formatDuration(max(d, 0)); s != "" {
+		return s
+	}
+	return "0s"
 }
 
 // renderBudgetBar draws the animated fill: filled cells accent, remainder dim.
@@ -1197,6 +1228,11 @@ func renderBudgetBar(th theme, shown, capUSD float64) string {
 	return bar + th.dim.Render(fmt.Sprintf(" %d%%", int(frac*100+0.5))) // cells+4 wide
 }
 
+// activityRow is the one activity format everywhere: `◷ recon thinking 12s`.
+func activityRow(th theme, kind AgentKind, agent string, d time.Duration) string {
+	return th.dim.Render(fmt.Sprintf("%s %s thinking %s", kindGlyph(kind), displayName(agent), clock(d)))
+}
+
 // agentThinking is the scoped activity line for an open agent chat: that
 // agent's thinking time, or empty when it is not thinking.
 func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string {
@@ -1205,7 +1241,7 @@ func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string 
 			continue
 		}
 		if d, ok := snap.Thinking(agent, now); ok {
-			return th.dim.Render(fmt.Sprintf("%s %s thinking %.0fs…", kindGlyph(a.Kind), displayName(agent), max(d.Seconds(), 0)))
+			return activityRow(th, a.Kind, agent, d)
 		}
 	}
 	return ""
@@ -1398,7 +1434,7 @@ func railLines(snap Snapshot, th theme, opt renderOpts) []railLine {
 		active := a.State == AgentWorking || a.State == AgentCreated
 		suffix := ""
 		if a.Findings > 0 {
-			suffix = " " + th.dim.Render(fmt.Sprintf("(%d)", a.Findings))
+			suffix = " " + th.dim.Render(pluralFindings(a.Findings))
 		}
 		switch {
 		case active && snap.Status != events.StatusPaused && !snap.Finished:
@@ -1464,7 +1500,7 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 	if reason == "" {
 		reason = "—"
 	}
-	costLine := fmt.Sprintf("$%.4f", snap.Cost)
+	costLine := formatUSD(snap.Cost)
 	if !snap.CostComplete {
 		costLine += " (incomplete pricing)"
 	}
@@ -1475,7 +1511,9 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 		outTok += a.OutputTokens
 	}
 	cachePct := 0.0
-	if in > 0 {
+	if t := snap.Totals; t != nil {
+		in, cached, cachePct = int64(t.InputTokens), int64(t.CachedInputTokens), t.CacheHitPct
+	} else if in > 0 {
 		cachePct = float64(cached) / float64(in) * 100
 	}
 
@@ -1523,7 +1561,7 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 	last := "e extends this run with what it found · say what to check next"
 	if opt.Replay != "" {
 		// Read-only: "new" is a fresh engagement, and there is nothing to attach.
-		keys = "[n] welcome · [q] quit · [v] artifacts"
+		keys = "[n] home · [v] artifacts · [q] quit"
 		last = "read-only replay · this screen cannot steer, pause, or seize"
 	}
 	out = append(out,
@@ -1551,8 +1589,7 @@ func thinkingStatus(snap Snapshot, th theme, now time.Time) string {
 			continue
 		}
 		if d, ok := snap.Thinking(a.Name, now); ok {
-			parts = append(parts, th.dim.Render(fmt.Sprintf("%s %s %.0fs",
-				kindGlyph(a.Kind), displayName(a.Name), max(d.Seconds(), 0))))
+			parts = append(parts, activityRow(th, a.Kind, a.Name, d))
 		}
 	}
 	if len(parts) == 0 {

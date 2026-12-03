@@ -66,8 +66,8 @@ func TestGateModelExtendTurns(t *testing.T) {
 	if fake.calls != 2 {
 		t.Fatalf("provider calls=%d, want 2 (limit must stop before the third request)", fake.calls)
 	}
-	if got := g.ExtendTurns(1); got != 4 {
-		t.Fatalf("extended limit=%d, want 4 (base 3 used + 1)", got)
+	if got := g.ExtendTurns(1); got != 3 {
+		t.Fatalf("extended limit=%d, want 3 (2 used + 1; a refused call no longer counts a turn)", got)
 	}
 	if _, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")}); err != nil {
 		t.Fatalf("after extension: %v", err)

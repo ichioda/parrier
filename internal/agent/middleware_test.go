@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -441,3 +442,178 @@ func TestComposedLeadNudgeReturnsBothReminders(t *testing.T) {
 }
 
 var _ model.BaseModel[*schema.Message] = (*fakeModel)(nil)
+
+func deliveredGate(t *testing.T, replies int) (*gateModel, *fakeModel, *events.Controller, *steerInbox, *[]*events.Event) {
+	t.Helper()
+	ctrl := events.NewController(events.ControllerHooks{})
+	fm := &fakeModel{}
+	for i := 0; i < replies; i++ {
+		fm.replies = append(fm.replies, toolCallReply())
+	}
+	g := newGateModel(fm, ctrl, nil)
+	g.agentID = "recon"
+	g.inbox = &steerInbox{}
+	var got []*events.Event
+	g.emit = func(e *events.Event) { got = append(got, e) }
+	return g, fm, ctrl, g.inbox, &got
+}
+
+func TestGateEmitsDeliveredOnDrain(t *testing.T) {
+	g, _, ctrl, inbox, got := deliveredGate(t, 2)
+	ctrl.QueueInstructionFor("recon", "look at s3")
+	inbox.Push("and iam")
+	in := []*schema.Message{schema.UserMessage("go")}
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 || (*got)[0].Type != "instruction_delivered" || (*got)[0].Agent != "recon" || *(*got)[0].Count != 2 {
+		t.Fatalf("events: %+v", *got)
+	}
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("second call emitted: %+v", *got)
+	}
+}
+
+func TestRefusedCallKeepsSteer(t *testing.T) {
+	g, _, _, inbox, got := deliveredGate(t, 1)
+	g.turnLimit = 1
+	g.turns = 1
+	inbox.Push("steer me")
+	if _, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("go")}); !errors.Is(err, ErrAgentTurnLimit) {
+		t.Fatalf("err = %v", err)
+	}
+	if inbox.pendingCount() != 1 || len(*got) != 0 {
+		t.Fatalf("steer swallowed: pending=%d events=%d", inbox.pendingCount(), len(*got))
+	}
+}
+
+func TestDeliveredSteerStaysInHistory(t *testing.T) {
+	g, fm, _, inbox, _ := deliveredGate(t, 2)
+	in := []*schema.Message{schema.UserMessage("go")}
+	inbox.Push("pivot to graphql")
+	if _, err := g.Generate(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	// The loop's state grew by an assistant reply and a tool result.
+	in2 := append(append([]*schema.Message(nil), in...), toolCallReply(), schema.ToolMessage("ok", "t1"))
+	if _, err := g.Generate(context.Background(), in2); err != nil {
+		t.Fatal(err)
+	}
+	sent := fm.lastInput()
+	idx := -1
+	for i, m := range sent {
+		if strings.Contains(m.Content, "pivot to graphql") {
+			idx = i
+		}
+	}
+	if idx != 1 {
+		t.Fatalf("steer should replay at its original position 1, got %d: %+v", idx, sent)
+	}
+	if idx == len(sent)-1 {
+		t.Fatal("old steer replayed as the newest message")
+	}
+}
+
+func TestPausedGateDoesNotDeliver(t *testing.T) {
+	g, _, ctrl, inbox, got := deliveredGate(t, 1)
+	ctrl.PauseAgent("recon")
+	inbox.Push("hold on")
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("go")})
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if inbox.pendingCount() != 1 {
+		t.Fatal("steer drained while paused")
+	}
+	ctrl.ResumeAgent("recon")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("want one delivery after resume, got %d", len(*got))
+	}
+}
+
+func TestRefusedBudgetAndStreamKeepSteer(t *testing.T) {
+	g, _, _, inbox, got := deliveredGate(t, 1)
+	g.meter = newMeter(time.Now(), 0, llm.PricingTable{}, nil)
+	g.meter.begin("recon", "recon", "m", time.Now())
+	g.meter.ExtendAgentBudget("recon", 1)
+	g.meter.mu.Lock()
+	g.meter.agents["recon"].spent = 5
+	g.meter.mu.Unlock()
+	inbox.Push("keep me")
+	in := []*schema.Message{schema.UserMessage("go")}
+	if _, err := g.Generate(context.Background(), in); !errors.Is(err, ErrBudgetCap) {
+		t.Fatalf("generate err = %v", err)
+	}
+	if _, err := g.Stream(context.Background(), in); !errors.Is(err, ErrBudgetCap) {
+		t.Fatalf("stream budget err = %v", err)
+	}
+	g.meter = nil
+	g.turnLimit, g.turns = 1, 1
+	if _, err := g.Stream(context.Background(), in); !errors.Is(err, ErrAgentTurnLimit) {
+		t.Fatalf("stream turn err = %v", err)
+	}
+	if inbox.pendingCount() != 1 || len(*got) != 0 {
+		t.Fatalf("steer swallowed: pending=%d events=%d", inbox.pendingCount(), len(*got))
+	}
+}
+
+// ctxModel blocks its first call until the context is cancelled, then records
+// every request it receives.
+type ctxModel struct {
+	mu     sync.Mutex
+	inputs [][]*schema.Message
+	first  chan struct{}
+}
+
+func (c *ctxModel) Generate(ctx context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	c.mu.Lock()
+	c.inputs = append(c.inputs, append([]*schema.Message(nil), in...))
+	n := len(c.inputs)
+	c.mu.Unlock()
+	if n == 1 {
+		close(c.first)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return toolCallReply(), nil
+}
+
+func (c *ctxModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, errors.New("stream not used")
+}
+
+func TestInterruptCarriesSteerIntoRetry(t *testing.T) {
+	ctrl := events.NewController(events.ControllerHooks{})
+	cm := &ctxModel{first: make(chan struct{})}
+	g := newGateModel(cm, ctrl, nil)
+	g.agentID = "lead"
+	var got []*events.Event
+	g.emit = func(e *events.Event) { got = append(got, e) }
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Generate(context.Background(), []*schema.Message{schema.UserMessage("go")})
+		done <- err
+	}()
+	<-cm.first
+	ctrl.QueueInstructionFor("lead", "pivot now")
+	ctrl.InterruptFor("lead")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if len(cm.inputs) != 2 || !containsContent(cm.inputs[1], "pivot now") {
+		t.Fatalf("retry lacks the steer: %d calls", len(cm.inputs))
+	}
+	if len(got) != 1 || got[0].Type != "instruction_delivered" {
+		t.Fatalf("want exactly one instruction_delivered, got %+v", got)
+	}
+}

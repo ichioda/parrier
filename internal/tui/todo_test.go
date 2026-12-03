@@ -44,12 +44,12 @@ func TestDynamicTodosAreScopedToSelectedAgent(t *testing.T) {
 	if got := titles("recon-2"); got != "inspect the mobile package" {
 		t.Fatalf("recon-2 plan = %q, want only its own", got)
 	}
-	menu := renderDetailMenu(nil, Snapshot{}, runDir, "exploit", detailTodos, 0, false, 20, newTheme(true))
+	menu := renderDetailMenu(nil, Snapshot{}, runDir, "exploit", detailTodos, 0, false, 20, newTheme(true), false)
 	var dump []string
 	for _, l := range menu {
 		dump = append(dump, stripANSI(l.text))
 	}
-	if !strings.Contains(strings.Join(dump, "\n"), "no plan yet") {
+	if !strings.Contains(strings.Join(dump, "\n"), "nothing to do yet") {
 		t.Fatalf("empty plan is not explicit:\n%s", strings.Join(dump, "\n"))
 	}
 }
@@ -76,7 +76,7 @@ func TestPlanPanelNamesTheActiveStep(t *testing.T) {
 	runDir := t.TempDir()
 	writeTodoFixture(t, runDir, "lead", "map the public API")
 	r := &runScreen{th: newTheme(true), runDir: runDir, detailTab: detailTodos}
-	menu := renderDetailMenu(nil, Snapshot{}, runDir, "", detailTodos, 0, false, 20, r.th)
+	menu := renderDetailMenu(nil, Snapshot{}, runDir, "", detailTodos, 0, false, 20, r.th, false)
 	var text []string
 	for _, l := range menu {
 		text = append(text, ansi.Strip(l.text))

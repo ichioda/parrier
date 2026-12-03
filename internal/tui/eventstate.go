@@ -177,7 +177,8 @@ type TimelineItem struct {
 	Tool      string
 	CallID    string
 	Severity  string
-	Settled   bool // orphan tool result: no tool_call row to merge into
+	FindingID string // finding rows: the durable id the detail modal opens
+	Settled   bool   // orphan tool result: no tool_call row to merge into
 	OK        bool
 	Summary   string
 	Duration  time.Duration
@@ -223,7 +224,11 @@ type Snapshot struct {
 	Cost         float64
 	CapUSD       float64
 	CostComplete bool
-	Turns        int // model turns (one budget_updated each)
+	Turns        int // the lead's model turns (one lead usage_updated each)
+	// run_finished totals, preferred by the finished card when present.
+	Totals *events.Totals
+	// Delivered is the cumulative instruction_delivered count per agent.
+	Delivered map[string]int
 
 	Finished     bool
 	FinishStatus string
@@ -279,8 +284,11 @@ type EventState struct {
 	// act on). A decision_resolved — from the engine, or ResolveDecision's
 	// optimistic clear on send — removes both. An unknown id removes nothing:
 	// a duplicate resolve, or one for an id this process never saw, is a no-op.
-	pending      map[string]*PendingDecision
-	pendingOrder []string
+	pending map[string]*PendingDecision
+	// engineResolved holds ids the engine itself reported resolved; the
+	// console's optimistic ResolveDecision never writes it.
+	engineResolved map[string]bool
+	pendingOrder   []string
 
 	// partials holds each agent's streamed text (absent = none). streaming marks
 	// agents whose answer has streamed since its last complete message: that
@@ -463,6 +471,9 @@ func (s *EventState) Apply(raw json.RawMessage) {
 	case "usage_updated":
 		a := s.agent(ev.Agent, now)
 		a.Turns++
+		if ev.Agent == "" || ev.Agent == "lead" {
+			s.snap.Turns++
+		}
 		a.State = AgentWorking
 		if ev.SpentUSD != nil {
 			a.SpentUSD = *ev.SpentUSD
@@ -477,8 +488,15 @@ func (s *EventState) Apply(raw json.RawMessage) {
 			a.CachedInputTokens = *ev.CachedInputTokens
 		}
 
+	case "instruction_delivered":
+		if ev.Count != nil {
+			if s.snap.Delivered == nil {
+				s.snap.Delivered = map[string]int{}
+			}
+			s.snap.Delivered[ev.Agent] += *ev.Count
+		}
+
 	case "budget_updated":
-		s.snap.Turns++
 		if ev.SpentUSD != nil {
 			v := *ev.SpentUSD
 			s.budget = &v
@@ -537,7 +555,7 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		}
 		s.pushItem(TimelineItem{
 			Kind: ItemFinding, Seq: env.Seq, At: now, Agent: ev.AgentName,
-			Text: f.Title, Severity: f.Severity,
+			Text: f.Title, Severity: f.Severity, FindingID: f.ID,
 		})
 
 	case "decision_requested":
@@ -561,6 +579,10 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		})
 
 	case "decision_resolved":
+		if s.engineResolved == nil {
+			s.engineResolved = map[string]bool{}
+		}
+		s.engineResolved[ev.ID] = true
 		s.removePending(ev.ID)
 		s.pushItem(TimelineItem{
 			Kind: ItemNotice, Seq: env.Seq, At: now,
@@ -595,6 +617,8 @@ func (s *EventState) Apply(raw json.RawMessage) {
 
 	case "run_finished":
 		s.snap.Finished = true
+		// A decision still open at the end is moot: nothing will answer it.
+		s.pending, s.pendingOrder = map[string]*PendingDecision{}, nil
 		s.clearAllPartials()
 		s.snap.FinishStatus = ev.Status
 		s.snap.FinishReason = ev.Reason
@@ -602,6 +626,8 @@ func (s *EventState) Apply(raw json.RawMessage) {
 			s.snap.Status = ev.Status
 		}
 		if ev.Totals != nil {
+			t := *ev.Totals
+			s.snap.Totals = &t
 			v := ev.Totals.SpentUSD
 			s.budget = &v
 			if ev.Totals.CostComplete != nil {
@@ -796,6 +822,14 @@ func (s *EventState) PendingDecisions() []PendingDecision {
 	return out
 }
 
+// EngineResolved reports whether the engine's own decision_resolved event for
+// id has been applied.
+func (s *EventState) EngineResolved(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.engineResolved[id]
+}
+
 // ResolveDecision optimistically clears a pending decision the operator just
 // answered, ahead of the engine's own decision_resolved event. The later
 // event's removePending then finds nothing to remove — idempotent by
@@ -875,6 +909,12 @@ func (s *EventState) Snapshot() Snapshot {
 		out.Partials = make(map[string]Partial, len(c.Partials))
 		for k, v := range c.Partials {
 			out.Partials[k] = v
+		}
+	}
+	if c.Delivered != nil {
+		out.Delivered = make(map[string]int, len(c.Delivered))
+		for k, v := range c.Delivered {
+			out.Delivered[k] = v
 		}
 	}
 	out.Agents = append([]AgentState(nil), c.Agents...)

@@ -357,10 +357,16 @@ func (r *WorkerRegistry) Worker(name string) (*WorkerAgent, bool) {
 
 // Steer delivers operator steer text to one worker's inbox. The worker drains it
 // at its next model call, so a steer never kills the run. False when no worker
-// with that name exists.
+// with that name exists or it has no invocation running (nothing would drain it).
 func (r *WorkerRegistry) Steer(name, text string) bool {
 	w, ok := r.Worker(name)
 	if !ok || w == nil {
+		return false
+	}
+	r.mu.Lock()
+	running := r.inflight[name] > 0
+	r.mu.Unlock()
+	if !running {
 		return false
 	}
 	w.Inbox().Push(text)
