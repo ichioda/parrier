@@ -54,6 +54,11 @@ type workerFactoryDeps struct {
 	// llmSessionID is the run's stable OpenCode routing id (runName unless the
 	// operator pinned one); workers share the lead's bucket.
 	llmSessionID string
+	// Android tool gating, computed once by the lead and mirrored for workers
+	// (workers execute; the lead is partitioned off execution tools).
+	dynamicAndroid  bool
+	dynamicPackage  string
+	hermesAvailable bool
 }
 
 // configuredWorkerModelFor resolves the model ID for a role: an explicit role
@@ -161,6 +166,34 @@ func workerReportedSuccess(out string) bool {
 	return c.Success
 }
 
+// workerToolConfig is the tools.Config for one worker. Android/Hermes gating is
+// threaded from the lead so workers (the ones that execute) get frida_*,
+// pull_apk, hermes_decompile and setup_android_proxy.
+func workerToolConfig(deps workerFactoryDeps, name string) tools.Config {
+	return tools.Config{
+		Workspace: deps.workspace, Catalog: deps.catalog, Executor: deps.executor,
+		Checker: deps.checker, AgentName: name, Shared: deps.shared,
+		Sessions: deps.settings.Sessions, ToolMask: deps.settings.ToolMask, TargetType: deps.targetType,
+		HTTP:    tools.HTTPConfig{ProxyURL: deps.settings.HTTPProxy, Pool: deps.proxyPool},
+		CVE:     tools.CVEConfig{Enabled: deps.settings.CVEEnabled, BaseURL: deps.settings.CVEBaseURL},
+		Captcha: tools.CaptchaConfig{},
+		Browser: deps.settings.BrowserBinary,
+		Caido: tools.CaidoConfig{
+			URL: deps.settings.CaidoURL, Token: deps.settings.CaidoToken,
+			Check: caidoReplayCheck(deps.checker),
+		},
+		Search: tools.SearchConfig{
+			Provider: deps.settings.SearchProvider, APIKey: deps.settings.SearchAPIKey,
+			BaseURL: deps.settings.SearchURL, Timeout: deps.settings.SearchTimeout,
+			MaxResults: deps.settings.SearchMaxResults,
+		},
+		Identities:   deps.identities,
+		Frida:        tools.FridaConfig{Enabled: deps.dynamicAndroid, Package: deps.dynamicPackage},
+		AndroidProxy: tools.AndroidProxyConfig{Enabled: deps.dynamicAndroid, CaidoURL: deps.settings.CaidoURL},
+		Hermes:       tools.HermesConfig{Enabled: deps.hermesAvailable},
+	}
+}
+
 // newWorkerFactory returns the WorkerFactory the registry calls for each spawn.
 // It builds one worker's model → tools → lifecycle → agent_finish → optional
 // child spawn → gates → prompt → ChatModelAgent chain, build only;
@@ -188,25 +221,7 @@ func newWorkerFactory(deps workerFactoryDeps, reg func() *WorkerRegistry) Worker
 			return nil, err
 		}
 
-		rawTools, err := tools.Build(tools.Config{
-			Workspace: deps.workspace, Catalog: deps.catalog, Executor: deps.executor,
-			Checker: deps.checker, AgentName: name, Shared: deps.shared,
-			Sessions: deps.settings.Sessions, ToolMask: deps.settings.ToolMask, TargetType: deps.targetType,
-			HTTP:    tools.HTTPConfig{ProxyURL: deps.settings.HTTPProxy, Pool: deps.proxyPool},
-			CVE:     tools.CVEConfig{Enabled: deps.settings.CVEEnabled, BaseURL: deps.settings.CVEBaseURL},
-			Captcha: tools.CaptchaConfig{},
-			Browser: deps.settings.BrowserBinary,
-			Caido: tools.CaidoConfig{
-				URL: deps.settings.CaidoURL, Token: deps.settings.CaidoToken,
-				Check: caidoReplayCheck(deps.checker),
-			},
-			Search: tools.SearchConfig{
-				Provider: deps.settings.SearchProvider, APIKey: deps.settings.SearchAPIKey,
-				BaseURL: deps.settings.SearchURL, Timeout: deps.settings.SearchTimeout,
-				MaxResults: deps.settings.SearchMaxResults,
-			},
-			Identities: deps.identities,
-		})
+		rawTools, err := tools.Build(workerToolConfig(deps, name))
 		if err != nil {
 			return nil, fmt.Errorf("worker tool setup failed: %w", err)
 		}
@@ -221,6 +236,11 @@ func newWorkerFactory(deps workerFactoryDeps, reg func() *WorkerRegistry) Worker
 			return nil, fmt.Errorf("worker finish tool failed: %w", err)
 		}
 		rawTools = append(rawTools, finishTool)
+		stateTool, err := NewSharedStateTool(deps.lifecycle, deps.workspace)
+		if err != nil {
+			return nil, fmt.Errorf("worker shared_state tool failed: %w", err)
+		}
+		rawTools = append(rawTools, stateTool)
 		// A worker below the depth ceiling may spawn its own children; it is given
 		// the registry-backed spawn_agents tool scoped to itself. Nested children
 		// become callable tools in the registry; wiring the worker's own dispatch

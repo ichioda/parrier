@@ -1,0 +1,64 @@
+---
+title: Scope and safety
+description: What Parrier refuses, how to fence a scan to your scope, and where the container boundary stops protecting you.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="Authorization is on you">
+Parrier sends real attack traffic. Use it only against systems you own or have written
+permission to test, and set your scope before every engagement.
+</Aside>
+
+## What is always refused
+
+Destructive commands are refused in every approval mode, including `auto`: wiping a
+filesystem, formatting or overwriting a disk, fork bombs, and shutting down or
+rebooting a host. No setting turns this off.
+
+The built-in probes also leave out the harmful version of each check on purpose. The
+upload probe sends one harmless marker file and never a webshell. The JWT probe only
+decodes tokens. The GraphQL probe sends no mutations. Race-condition tests that change
+state need an explicit opt-in.
+
+## Scope
+
+Nothing is banned by default. Fence the scan with two comma-separated lists:
+
+| Variable | Meaning |
+| --- | --- |
+| `PARRIER_TARGET_BANS` | Hosts Parrier must never touch |
+| `PARRIER_TARGET_ALLOW` | Exceptions to the ban list |
+| `PARRIER_TARGET_BANS_FILE`, `PARRIER_TARGET_ALLOW_FILE` | The same lists, read from a file |
+
+A rule matches the host itself and every subdomain under it: `gov` matches
+`agency.gov` and `sub.agency.gov`, but never `x.gov.evil.io`.
+
+```bash
+# Keep the scan off production, but allow the staging host under it.
+export PARRIER_TARGET_BANS="example.com"
+export PARRIER_TARGET_ALLOW="staging.example.com"
+```
+
+A banned target is refused before the run starts, and a banned URL is refused when an
+agent tries to reach it.
+
+## Approvals
+
+Risky calls can wait for you. The console defaults to `supervised`; headless runs
+default to `auto`. See [How it works](/start/how-it-works/#approvals) and
+[Configuration](/reference/configuration/#approvals).
+
+## The container boundary
+
+Every command runs in a short-lived sandbox container. Parrier reaches the Docker
+daemon only through an allowlisting proxy that limits what it can create. Containers
+do not make a target safe to scan, though: a sandbox can still reach anything on the
+network you point it at. The full threat model is in
+[Container runtime](/guides/container-runtime/).
+
+## Model providers
+
+Everything the agents read about the target goes to your model provider. Turn on the
+[privacy gateway](/guides/privacy-gateway/) to tokenize hosts, emails, IPs and keys
+before they leave the run.

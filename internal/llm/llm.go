@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -304,6 +306,27 @@ func newAnthropicModel(ctx context.Context, resolved Resolved, httpClient *http.
 	// An explicit effort overrides that default everywhere: the operator chose
 	// it, so api.anthropic.com gets thinking too, and "none" turns it off on
 	// the gateways. max_tokens must exceed the budget, so it grows with it.
+	//
+	// Claude 4.6+ models are different: budget_tokens 400s there, and thinking
+	// text defaults to display "omitted" (empty blocks, so no agent_thought).
+	// They get adaptive thinking with a readable summary instead.
+	if adaptiveThinkingModel(resolved.Model) {
+		if effort != "none" {
+			// ponytail: effort beyond none is not sent (the adapter has no
+			// output_config.effort); inject it when per-level depth matters.
+			adaptive := &anthropic.ThinkingConfigAdaptiveParam{Display: anthropic.ThinkingConfigAdaptiveDisplaySummarized}
+			// Thinking blocks are bound to the exact prefix (tools + earlier
+			// messages) they were made in. The engine trims history and varies
+			// tools, so a replayed block can go stale and 400 the whole request;
+			// drop_block lets the server drop just that block instead.
+			// ponytail: SDK v1.56 has no BlockBinding field; use it on upgrade.
+			adaptive.SetExtraFields(map[string]any{"block_binding": map[string]any{"prefix_mismatch_behavior": "drop_block"}})
+			cfg.ThinkingConfig = &anthropic.ThinkingConfigParamUnion{OfAdaptive: adaptive}
+			cfg.MaxTokens = 2 * defaultAnthropicMaxTokens // thinking shares max_tokens with the answer
+			httpClient.Transport = betaTransport{base: httpClient.Transport, beta: thinkingBindingBeta}
+		}
+		return claude.NewChatModel(ctx, cfg)
+	}
 	budget := 0
 	switch {
 	case effort != "":
@@ -317,6 +340,22 @@ func newAnthropicModel(ctx context.Context, resolved Resolved, httpClient *http.
 		cfg.MaxTokens = max(defaultAnthropicMaxTokens, budget+defaultAnthropicMaxTokens)
 	}
 	return claude.NewChatModel(ctx, cfg)
+}
+
+// claudeVersion matches a Claude family id: claude-opus-4-6, claude-sonnet-5,
+// claude-fable-5-2. A date suffix (claude-sonnet-4-20250514) is not a minor.
+var claudeVersion = regexp.MustCompile(`claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:$|[^0-9])`)
+
+// adaptiveThinkingModel reports whether model is Claude 4.6 or later, which
+// takes thinking {type: adaptive} and rejects budget_tokens.
+func adaptiveThinkingModel(model string) bool {
+	m := claudeVersion.FindStringSubmatch(strings.ToLower(model))
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	return major >= 5 || (major == 4 && minor >= 6)
 }
 
 // thinkingBudget is the Anthropic thinking budget for an effort level; 0
@@ -377,6 +416,26 @@ func dashscopeThinkingFields(baseURL string) map[string]any {
 type headerTransport struct {
 	base    http.RoundTripper
 	headers map[string]string
+}
+
+// thinkingBindingBeta enables thinking.block_binding on the Messages API.
+const thinkingBindingBeta = "thinking-binding-controls-2026-08-01"
+
+// betaTransport appends one anthropic-beta value, keeping any the SDK or an
+// operator header already set (a plain Set would erase them).
+type betaTransport struct {
+	base http.RoundTripper
+	beta string
+}
+
+func (t betaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if cur := clone.Header.Get("anthropic-beta"); cur != "" {
+		clone.Header.Set("anthropic-beta", cur+","+t.beta)
+	} else {
+		clone.Header.Set("anthropic-beta", t.beta)
+	}
+	return t.base.RoundTrip(clone)
 }
 
 func (t headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {

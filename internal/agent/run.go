@@ -927,6 +927,7 @@ func RunHeadless(ctx context.Context, opts Options) (Result, error) {
 		shared: shared, emit: emit, activity: activity, ctrl: ctrl, leadModel: baseModel,
 		privacy: privacyVault, stateDir: stateDir, policy: matrix,
 		identities: identityStore, llmSessionID: runName,
+		dynamicAndroid: dynamicAndroid, dynamicPackage: dynamicPackage, hermesAvailable: hermesAvailable,
 	}, func() *WorkerRegistry { return workerReg })
 	workerReg = NewWorkerRegistry(factory, opts.Settings.MaxTotalAgents, opts.Settings.MaxConcurrentAgents, opts.Settings.MaxAgentDepth)
 	// agent_started for a worker fires on its first Invoke, not here at

@@ -1,0 +1,134 @@
+---
+title: Quick start
+description: Install Parrier with one command, point it at a model, and run your first authorized scan.
+---
+
+import { Steps, Tabs, TabItem, Aside, FileTree } from '@astrojs/starlight/components';
+
+Parrier runs entirely in Docker. Your machine needs Docker with Compose v2 and nothing
+else: the engine, its tools and every command the agents run live in containers.
+
+<Aside type="caution">
+Only scan targets you own or are authorized in writing to test. Parrier sends real
+attack traffic.
+</Aside>
+
+<Steps>
+
+1. **Install.**
+
+   <Tabs syncKey="os">
+   <TabItem label="Linux / macOS">
+   ```bash
+   curl -fsSL https://parrier.udp.re/install | sh
+   ```
+   </TabItem>
+   <TabItem label="Windows">
+   ```powershell
+   irm https://parrier.udp.re/install.ps1 | iex
+   ```
+   </TabItem>
+   </Tabs>
+
+   The installer compiles nothing and installs no source. It checks Docker, writes a
+   launcher and a `docker-compose.yml` to `~/.parrier`, and pulls the engine and proxy
+   images. The ~3 GB sandbox image downloads on your first scan.
+
+   On Linux and macOS, add `~/.parrier/bin` to your `PATH` if the installer asks. On
+   Windows it does that for you; open a new terminal afterwards.
+
+2. **Choose a model.** Any OpenAI-compatible endpoint or Anthropic works.
+
+   <Tabs syncKey="os">
+   <TabItem label="Linux / macOS">
+   ```bash
+   export PARRIER_MODEL="deepseek/deepseek-chat"
+   export PARRIER_API_KEY="<your key>"
+   ```
+   </TabItem>
+   <TabItem label="Windows">
+   ```powershell
+   $env:PARRIER_MODEL = "deepseek/deepseek-chat"
+   $env:PARRIER_API_KEY = "<your key>"
+   ```
+   </TabItem>
+   </Tabs>
+
+   You can also pick a provider later with `/model` in the console. Settings can live
+   in a config file instead; see [Configuration](/reference/configuration/).
+
+3. **Open the console.**
+
+   ```bash
+   parrier chat
+   ```
+
+4. **Paste a target and press <kbd>Enter</kbd>.** A URL, a host or IP,
+   `android://<package>`, or an app file. Add a task on the next line if you want to
+   focus the run.
+
+</Steps>
+
+## Where things live
+
+<FileTree>
+- ~/.parrier/
+  - bin/ the `parrier` launcher
+  - docker-compose.yml which images to run
+  - runs/ one folder per run, see [Run output](/reference/output/)
+  - targets/ put APKs and other app files here; agents see them read-only at `/targets`
+</FileTree>
+
+| Command | What it does |
+| --- | --- |
+| `parrier update` | Pull the images for the installed version |
+| `parrier down` | Stop and remove Parrier's containers |
+
+<details>
+<summary>Installer options</summary>
+
+Set these before running the install command.
+
+| Variable | Meaning |
+| --- | --- |
+| `PARRIER_HOME` | Install folder. Default `~/.parrier`. |
+| `PARRIER_VERSION` | Image tag to install. Default: the version the installer pins. |
+| `PARRIER_WITH_SANDBOX=1` | Pull the sandbox image now instead of on the first scan |
+
+</details>
+
+## Before a real engagement
+
+- **Set a budget.** `/budget 5` or `PARRIER_MAX_BUDGET=5` caps spend at 5 USD. A cap
+  only works when the model has prices; the console warns when it does not.
+- **Set your scope.** Nothing is banned by default. Use `PARRIER_TARGET_BANS` and
+  `PARRIER_TARGET_ALLOW`; see [Scope and safety](/guides/safety/).
+- **Pick a depth.** `quick` is the default. `standard` covers the whole attack
+  surface; `deep` follows findings into impact chains.
+- **Decide on privacy.** `/privacy on` keeps hosts, emails and IPs away from the model
+  provider. See [Privacy gateway](/guides/privacy-gateway/).
+
+## Run without the console
+
+```bash
+parrier -t https://shop.lab.local --scan-mode standard --max-budget 5
+```
+
+Headless runs approve automatically unless you set an approval policy. Every flag is
+on the [Command line](/guides/command-line/) page.
+
+## Build from source
+
+To work on Parrier itself, build the images from a checkout instead. The repo's
+launcher, `./parrier.sh` (or `./parrier.ps1` on Windows), takes the same arguments as
+`parrier`.
+
+```bash
+git clone <this repository> parrier && cd parrier
+./parrier.sh build       # engine, docker-proxy and sandbox images
+./parrier.sh build-lab   # optional Android lab image
+./parrier.sh chat
+```
+
+A checkout keeps runs in `parrier_runs/` and target files in `targets/` at the repo
+root.

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -1019,6 +1021,7 @@ var coverageEvidenceRequired = map[string]bool{
 }
 
 type recordCoverageArgs struct {
+	ID            string `json:"id,omitempty" jsonschema:"description=Optional 8-hex id of an open needs_follow_up row (shown in RUN STATE and the finish_scan refusal); closes that row without retyping surface/risk_area. New evidence is still required"`
 	Surface       string `json:"surface" jsonschema:"description=What you reviewed: endpoint, route, parameter, file, component, or host"`
 	RiskArea      string `json:"risk_area" jsonschema:"description=What you were testing it for, e.g. SQL injection"`
 	Outcome       string `json:"outcome" jsonschema:"description=One of: reported, no_issue_found, ruled_out, not_applicable, needs_follow_up"`
@@ -1147,6 +1150,10 @@ func (l *lifecycle) RecordCoverage(agentName string, args recordCoverageArgs) (s
 	surface := strings.TrimSpace(args.Surface)
 	riskArea := strings.TrimSpace(args.RiskArea)
 	outcome := normalizeCoverageOutcome(args.Outcome)
+	args.ID = strings.ToLower(strings.TrimSpace(args.ID))
+	if args.ID != "" && surface == "" && riskArea == "" {
+		surface, riskArea = "(by id)", "(by id)" // placeholders; replaced from the row below
+	}
 	if surface == "" {
 		return "", fmt.Errorf("surface cannot be empty - name the endpoint, route, file, or component")
 	}
@@ -1174,7 +1181,22 @@ func (l *lifecycle) RecordCoverage(agentName string, args recordCoverageArgs) (s
 	l.mu.Lock()
 	old := append([]report.CoverageEntry(nil), l.coverage...)
 	now := l.stamp()
-	idx := l.coverageIndexLocked(surface, riskArea, vulnClass, identity)
+	idx := -1
+	if args.ID != "" {
+		for i, e := range l.coverage {
+			if e.Outcome == "needs_follow_up" && openItemID(e) == args.ID {
+				idx = i
+				surface, riskArea = e.Surface, e.RiskArea
+				break
+			}
+		}
+		if idx < 0 {
+			l.mu.Unlock()
+			return "", fmt.Errorf("no open needs_follow_up row has id %q — copy an id from RUN STATE or the finish_scan refusal", args.ID)
+		}
+	} else {
+		idx = l.coverageIndexLocked(surface, riskArea, vulnClass, identity)
+	}
 	if idx >= 0 {
 		entry := &l.coverage[idx]
 		// Closing an open follow-up as "reported" must be backed by a finding,
@@ -1225,6 +1247,14 @@ func (l *lifecycle) RecordCoverage(agentName string, args recordCoverageArgs) (s
 
 	l.emit(events.NewCoverage(surface, riskArea, outcome, evidence, needsFollowUp))
 	return fmt.Sprintf("coverage recorded for %q (%s)", surface, outcome), nil
+}
+
+// openItemID is a short stable handle for a coverage row (first 8 hex of
+// sha256(surface|risk_area), lowercased) so the lead can close an open row
+// without reproducing its exact surface and risk_area text.
+func openItemID(e report.CoverageEntry) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(e.Surface) + "|" + strings.ToLower(e.RiskArea)))
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 // evidenceKey reduces evidence to lowercase letters and digits so a re-close
@@ -1325,9 +1355,9 @@ func (l *lifecycle) Finish(args finishScanArgs) (string, error) {
 				fmt.Fprintf(&b, "  … and %d more\n", len(pending)-20)
 				break
 			}
-			fmt.Fprintf(&b, "  [ ] %s (%s) — %s\n", e.Surface, e.RiskArea, e.Evidence)
+			fmt.Fprintf(&b, "  [ ] [%s] %s (%s) — %s\n", openItemID(e), e.Surface, e.RiskArea, e.Evidence)
 		}
-		b.WriteString("For each surface: spawn a worker or test it now, then record_coverage the real result. Closing without testing is only for surfaces that truly cannot be tested, with the reason as evidence (new evidence is required; repeating the old text is refused). finish_scan only succeeds with zero needs_follow_up rows.")
+		b.WriteString("For each surface: spawn a worker or test it now, then record_coverage the real result (pass id=<bracketed id> to target a row without retyping it). Closing without testing is only for surfaces that truly cannot be tested, with the reason as evidence (new evidence is required; repeating the old text is refused). finish_scan only succeeds with zero needs_follow_up rows.")
 		return "", errors.New(b.String())
 	}
 	// Recall v1: a confirmed medium+ finding with unproven impact, or an open
@@ -1736,7 +1766,7 @@ func (l *lifecycle) StateBlock() string {
 				fmt.Fprintf(&b, "  …and %d more\n", len(open)-15)
 				break
 			}
-			fmt.Fprintf(&b, "  - %s — %s%s\n", clip(e.Surface, 90), clip(e.RiskArea, 50), coverageTag(e))
+			fmt.Fprintf(&b, "  - [%s] %s — %s%s\n", openItemID(e), clip(e.Surface, 90), clip(e.RiskArea, 50), coverageTag(e))
 		}
 	}
 	// The coverage-matrix dimensions (vuln_class/identity/depth) are optional;

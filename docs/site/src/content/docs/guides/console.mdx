@@ -1,0 +1,77 @@
+---
+title: Console
+description: The interactive console, its command palette and the keys for steering a live run.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`parrier chat` opens the console. Paste a target into the box, add a task on the
+next line if you want, and press <kbd>Enter</kbd>. The line under the box shows the
+model, depth, budget cap, run mode and traffic posture the run will use.
+
+Press <kbd>?</kbd> on an empty box at any time for the full keymap.
+
+## Commands
+
+Type <kbd>/</kbd> to open the palette. It filters as you type: `/tgt` finds `/target`.
+
+| Command | What it does |
+| --- | --- |
+| `/target` | Set the target: URL, host, `android://pkg`, or an app file |
+| `/model` | Choose a provider, a model, and per-role models |
+| `/devices` | Pick an Android device and app |
+| `/proxy` | Add and test outbound proxies ([Proxy pool](/guides/proxy-pool/)) |
+| `/settings` | Every setting: model, roles, proxy, privacy, scope, limits, sandbox |
+| `/depth` | Scan depth: `quick` · `standard` · `deep` |
+| `/posture` | Traffic posture: `quiet` · `balanced` · `loud` |
+| `/privacy` | Hide target data from the provider: on or off |
+| `/coverage` | Coverage gate: `light` · `web` · `api` · `android` |
+| `/stop-when-done` | End the run when the task is accomplished |
+| `/runmode` | Interactive with approvals, or full auto, for the next run |
+| `/effort` | Reasoning effort: `auto` · `none` · `low` · `medium` · `high` · `max` |
+| `/budget` | Spend cap in USD (`0` means no cap) |
+| `/runs` | Switch to a live run or open a past one |
+| `/extend` | Continue a past run with a new instruction |
+| `/report` | Open the report of a finished run |
+| `/quit` | Leave the console; live runs keep running |
+
+## Traffic posture
+
+| Posture | How the agents behave |
+| --- | --- |
+| `quiet` | Passive first, one-off active checks only where a hypothesis is testable. |
+| `balanced` | Quiet recon, then moderate active validation of every testable hypothesis. |
+| `loud` | Broader payload families and bounded parallel variants once a signal justifies them. |
+
+Posture changes volume, never scope or the evidence bar.
+
+## During a run
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> | Send the draft to the lead as an instruction |
+| <kbd>Esc</kbd> | Interrupt the current call; the run continues |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause or resume without cancelling |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Stop the run, then confirm with <kbd>y</kbd> |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> | Start another run; this one keeps running |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Switch to another run |
+| <kbd>Tab</kbd> | Move between the prompt and the transcript |
+| <kbd>[</kbd> <kbd>]</kbd> | Side tabs: findings, to-do, notes |
+| <kbd>!</kbd> | System log, every notice with sequence numbers |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd> | Compact or comfortable density |
+
+### Steering workers
+
+| Command | Action |
+| --- | --- |
+| `/steer <agent> <text>` | Send one worker an instruction. `/steer ! …` interrupts its current call first. |
+| `/stop-agent <agent>` | Cancel one worker's in-flight call |
+| `/extend-worker <agent> <turns> [usd]` | Raise a live worker's turn or budget cap |
+
+When a run finishes, press <kbd>e</kbd> to extend it, <kbd>n</kbd> for a new run,
+<kbd>v</kbd> for its artifacts, or <kbd>q</kbd> to quit.
+
+<Aside type="tip">
+Leaving the console with <kbd>Ctrl</kbd>+<kbd>C</kbd> or `/quit` does not stop live
+runs. Reopen them with <kbd>Ctrl</kbd>+<kbd>R</kbd>.
+</Aside>

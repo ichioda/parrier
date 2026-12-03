@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
@@ -19,6 +20,7 @@ func capture(t *testing.T, anthropicWire bool) (*httptest.Server, *map[string]an
 		body, _ := io.ReadAll(r.Body)
 		got = map[string]any{}
 		_ = json.Unmarshal(body, &got)
+		got["_beta"] = r.Header.Get("anthropic-beta")
 		w.Header().Set("Content-Type", "application/json")
 		if anthropicWire {
 			_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"x",
@@ -72,6 +74,41 @@ func TestReasoningEffortOnTheWire(t *testing.T) {
 		}
 		if mt, _ := (*abody)["max_tokens"].(float64); mt <= budget {
 			t.Fatalf("anthropic effort %q: max_tokens=%v must exceed budget %v", effort, mt, budget)
+		}
+	}
+}
+
+// Claude 4.6+ ids get adaptive thinking with a summarized display (the default
+// "omitted" returns empty thinking text, so the TUI showed no thoughts), on any
+// effort but none. Older ids keep the budget path: adaptive 400s there.
+func TestAdaptiveThinkingOnTheWire(t *testing.T) {
+	srv, body := capture(t, true)
+	for _, tc := range []struct {
+		model, effort string
+		adaptive      bool
+	}{
+		{"claude-opus-5-5", "", true},
+		{"claude-sonnet-4-6", "high", true},
+		{"claude-fable-5-2", "", true},
+		{"claude-opus-5-5", "none", false},
+		{"claude-sonnet-4-20250514", "", false},
+		{"claude-haiku-4-5", "", false},
+		{"claude-x", "", false},
+	} {
+		send(t, Config{Model: tc.model, APIBase: srv.URL, Protocol: "anthropic", APIKey: "k", ReasoningEffort: tc.effort})
+		thinking, _ := (*body)["thinking"].(map[string]any)
+		got := thinking["type"] == "adaptive" && thinking["display"] == "summarized"
+		if got != tc.adaptive {
+			t.Fatalf("%s effort %q: thinking=%v, want adaptive+summarized=%v", tc.model, tc.effort, thinking, tc.adaptive)
+		}
+		if tc.adaptive {
+			bb, _ := thinking["block_binding"].(map[string]any)
+			if bb["prefix_mismatch_behavior"] != "drop_block" || !strings.Contains((*body)["_beta"].(string), thinkingBindingBeta) {
+				t.Fatalf("%s: stale thinking blocks not set to drop: thinking=%v beta=%v", tc.model, thinking, (*body)["_beta"])
+			}
+		}
+		if _, hasBudget := thinking["budget_tokens"]; tc.adaptive && hasBudget {
+			t.Fatalf("%s: budget_tokens sent to an adaptive model: %v", tc.model, thinking)
 		}
 	}
 }

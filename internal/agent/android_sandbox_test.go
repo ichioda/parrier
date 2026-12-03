@@ -332,6 +332,9 @@ func TestAndroidSandboxMissingNotice(t *testing.T) {
 			if !strings.Contains(got, tc.want) || !strings.Contains(got, "build-lab") {
 				t.Fatalf("got %q, want probe-failure line naming build-lab", got)
 			}
+			if !strings.Contains(got, "do NOT apt/pip-install") || !strings.Contains(got, "pull_apk + frida_*") {
+				t.Fatalf("got %q, want host-side tool guidance", got)
+			}
 		})
 	}
 }

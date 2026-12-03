@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Parrier">
-  <rect width="128" height="128" rx="20" fill="#0d0f14"/>
-  <path fill-rule="evenodd" d="M32 96V32h32c16 0 26 9 26 22s-10 22-26 22H48v20H32Zm16-34h15c7 0 11-4 11-8s-4-8-11-8H48v16Z" fill="#A9B0FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="535 46 600 600" role="img" aria-label="Parrier">
+  <rect x="535" y="46" width="600" height="600" rx="120" fill="#0B0C0E"/>
+  <polygon fill="#FE422E" points="591,101 838,276 820,292 591,131"/>
+  <polygon fill="#F0EDE5" points="1077,151 1036,236 683,490 592,531 656,447"/>
+  <path fill="#FE422E" stroke="#0B0C0E" stroke-width="10" stroke-linejoin="round" paint-order="stroke" d="M856,206 C858,262 876,286 941,291 C876,296 858,320 856,375 C854,320 836,296 773,291 C836,286 854,262 856,206 Z"/>
 </svg>

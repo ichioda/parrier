@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -698,5 +699,38 @@ func TestMergedDuplicateIsReportedToTheWorkerThatFiledIt(t *testing.T) {
 	}
 	if ids := h.lc.FindingIDsForAgent("worker-1"); len(ids) != 0 {
 		t.Fatalf("deleted finding still attributed: %v", ids)
+	}
+}
+
+// A worker open item has a long surface and a role-derived risk area the lead
+// would never retype; the StateBlock id closes it, still requiring new evidence.
+func TestCloseOpenItemByID(t *testing.T) {
+	h := newHarness(t, "")
+	if err := h.lc.RecordOpenItems("recon", "recon", []string{"login rate limit untested"}); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`- \[([0-9a-f]{8})\] login rate limit untested`).FindStringSubmatch(h.lc.StateBlock())
+	if m == nil {
+		t.Fatalf("no id in StateBlock:\n%s", h.lc.StateBlock())
+	}
+	id := m[1]
+	fin := finishScanArgs{ExecutiveSummary: "e", Methodology: "m", TechnicalAnalysis: "t"}
+	if _, err := h.lc.Finish(fin); err == nil || !strings.Contains(err.Error(), "["+id+"]") {
+		t.Fatalf("refusal must echo id: %v", err)
+	}
+	if _, err := h.lc.RecordCoverage("lead", recordCoverageArgs{ID: "deadbeef", Outcome: "no_issue_found", Evidence: "x"}); err == nil {
+		t.Fatal("unknown id accepted")
+	}
+	if _, err := h.lc.RecordCoverage("lead", recordCoverageArgs{ID: id, Outcome: "no_issue_found", Evidence: "open item reported by recon: login rate limit untested"}); err == nil {
+		t.Fatal("unchanged evidence accepted by id")
+	}
+	if _, err := h.lc.RecordCoverage("lead", recordCoverageArgs{ID: id, Outcome: "no_issue_found", Evidence: "429 after 5 attempts"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.lc.CoverageEntries()) != 1 {
+		t.Fatalf("id close must update, not add a row: %+v", h.lc.CoverageEntries())
+	}
+	if _, err := h.lc.Finish(fin); err != nil {
+		t.Fatalf("finish after id close: %v", err)
 	}
 }

@@ -83,16 +83,16 @@ type workerSpawnArgs struct {
 }
 
 // NewSpawnAgentsTool registers new workers scoped to one parent. It returns the
-// started names; the workers are invokable tools, not running goroutines.
+// registered names; the workers are invokable tools, not running goroutines.
 func NewSpawnAgentsTool(reg *WorkerRegistry, parent string, parentDepth int) (tool.InvokableTool, error) {
 	return utils.InferTool("spawn_agents",
-		"Register fresh worker agents (recon, exploit, validate, report, cleanup) as callable tools. A single call is capped at max concurrent agents. Spawning does not run them. Calling a worker by name starts it in the background and returns at once; collect its result with wait_for_workers.",
+		"Register worker agents (recon, exploit, validate, report, cleanup) as callable tools. This only REGISTERS them and does NOT start them: start each by calling it by name (it runs in the background and returns at once), then collect results with wait_for_workers. A single call is capped at max concurrent agents.",
 		func(ctx context.Context, args *workerSpawnArgs) (string, error) {
 			names, err := reg.Spawn(ctx, args.Agents, parent, parentDepth+1)
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"started": names}), nil
+			return marshalJSON(map[string]any{"registered": names}), nil
 		})
 }
 
@@ -109,6 +109,15 @@ func NewWaitWorkersTool(reg *WorkerRegistry, tick func()) (tool.InvokableTool, e
 			}
 			running := reg.InFlight()
 			if len(done) == 0 && len(running) == 0 {
+				var idle []string
+				for _, w := range reg.List() {
+					if w.Status == workerIdle {
+						idle = append(idle, w.Name)
+					}
+				}
+				if len(idle) > 0 {
+					return "no workers running, but these are spawned and NOT started: " + strings.Join(idle, ", ") + ". Spawning only registers a worker; start each by calling it by name, THEN call wait_for_workers.", nil
+				}
 				return "no workers running", nil
 			}
 			blocks := make([]string, 0, len(done)+1)

@@ -21,10 +21,10 @@ const (
 	// tools. The operator builds it with `parrier.ps1 build-lab`; Parrier never
 	// builds images itself.
 	androidSandboxImage = androidSandboxImagePrefix + ":local"
-	// stockSandboxImagePrefix matches every published sandbox tag, so an
-	// upstream version bump still counts as "stock" for the android swap.
+	// stockSandboxImagePrefix matches every published sandbox tag, so a
+	// version bump still counts as "stock" for the android swap.
 	stockSandboxImagePrefix = sandbox.ImageRepo + ":"
-	// parrierSandboxImage is the stock image plus SecLists
+	// parrierSandboxImage is the stock image plus extra wordlists
 	// (containers/Dockerfile.sandbox), built by `parrier.ps1 build`. Non-android
 	// runs on the stock image swap to it when present.
 	parrierSandboxImage = "parrier-sandbox:local"
@@ -119,7 +119,7 @@ func androidSandboxMissingNotice(image string, imageExplicit, androidTarget bool
 	if !androidTarget || imageExplicit || !isStockSandboxImage(image) {
 		return ""
 	}
-	return "android run: lab image " + androidSandboxImage + " not found — jadx/apktool unavailable; build it with parrier.ps1 / parrier.sh build-lab"
+	return "android run: lab image " + androidSandboxImage + " not found — jadx/apktool unavailable; build it with parrier.ps1 / parrier.sh build-lab. Without it use host-side pull_apk + frida_* + hermes_decompile (no lab image needed); do NOT apt/pip-install inside exec_command (stock sandbox has locked apt and a 64M /tmp); only static dex decompile (jadx/apktool) needs the lab image"
 }
 
 // androidTargetPackage extracts the package from an android:// target for

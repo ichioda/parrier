@@ -1,0 +1,47 @@
+---
+title: Run output
+description: What a finished run leaves on disk, and how to resume or extend it.
+---
+
+import { FileTree } from '@astrojs/starlight/components';
+
+Each run writes one directory under `~/.parrier/runs/` (`parrier_runs/` in a source
+checkout), named `<slug>_<hex>` unless you pass `--run-name`.
+
+<FileTree>
+- runs/
+  - shop-lab-local_3f9a1c/
+    - penetration_test_report.md the report
+    - vulnerabilities/ one Markdown file per confirmed finding
+    - vulnerabilities.json
+    - vulnerabilities.csv
+    - leads.json suspicions that were not proven
+    - coverage.json what was exercised
+    - events.ndjson replayable timeline
+    - run.json
+    - workspace/ files the agents created or were given
+</FileTree>
+
+## Findings and leads
+
+A **finding** was reproduced, carries its input, result and a replay path, and appears
+in the report. A **lead** is a suspicion that was not proven. Leads stay in
+`leads.json` and never reach the report on their own.
+
+## The timeline
+
+`events.ndjson` holds every event of the run, one JSON object per line. The console
+replays it to show a past run. The schema is in [Events](/reference/events/).
+
+## Resume and extend
+
+```bash
+# Pick up an interrupted run where it stopped.
+parrier --resume shop-lab-local_3f9a1c
+
+# Start a new run that builds on a finished one.
+parrier -t https://shop.lab.local --prior shop-lab-local_3f9a1c \
+  --instruction "Go deeper on the checkout flow"
+```
+
+In the console, `/extend` does the same as `--prior`.

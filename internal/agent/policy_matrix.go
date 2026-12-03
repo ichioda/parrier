@@ -72,6 +72,7 @@ var defaultToolRisk = map[string]Risk{
 	"chain_propose": RiskL0,
 	// Worker roster and background-result reads: pure bookkeeping, no target traffic.
 	"list_agents":      RiskL0,
+	"shared_state":     RiskL0,
 	"wait_for_workers": RiskL0,
 	// recon_* are deterministic surface-discovery (GET crawl, JS/secret
 	// scraping, OpenAPI). recon_graphql is the one POST among them

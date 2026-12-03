@@ -2,7 +2,7 @@
 // docs/. The source files stay the single place to edit; the generated pages are
 // gitignored and rebuilt on every `dev` and `build`.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 const here = import.meta.dirname;
@@ -25,6 +25,11 @@ const pages = [
 		from: 'EVENTS.md',
 		to: 'reference/events.md',
 		description: 'The engine-to-orchestrator event and control contract, schema version 2.',
+	},
+	{
+		from: 'RUNTIME.md',
+		to: 'reference/runtime.md',
+		description: 'How a scan runs: the lead/worker loop, HITL gates, what is durable, and what --resume can recover.',
 	},
 ];
 
@@ -52,4 +57,20 @@ for (const page of pages) {
 	await mkdir(dirname(target), { recursive: true });
 	await writeFile(target, frontmatter + body);
 	console.log(`synced docs/${page.from} -> ${page.to}`);
+}
+
+// Brand images live once in the repo's assets/ folder (the README uses them too);
+// copy them in so Astro can optimize them.
+const brandRoot = resolve(here, '../src/assets/brand');
+await mkdir(brandRoot, { recursive: true });
+for (const name of ['banner.png', 'logo.png', 'home.png']) {
+	await copyFile(resolve(here, '../../../assets', name), resolve(brandRoot, name));
+	console.log(`copied assets/${name} -> src/assets/brand/${name}`);
+}
+
+// The installers are served from the site root: `curl -fsSL <site>/install | sh`
+// and `irm <site>/install.ps1 | iex`. The repo's install/ folder stays the source.
+for (const [from, to] of [['install.sh', 'install'], ['install.ps1', 'install.ps1']]) {
+	await copyFile(resolve(here, '../../../install', from), resolve(here, '../public', to));
+	console.log(`copied install/${from} -> public/${to}`);
 }

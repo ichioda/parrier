@@ -1,0 +1,46 @@
+---
+title: Proxy pool
+description: Rotate your own outbound proxies when a target starts blocking the agents.
+---
+
+import { Steps, Aside } from '@astrojs/starlight/components';
+
+When a site answers `403` or `429`, or stops answering, the agent asks the pool for
+another proxy and retries. It only ever sees an opaque ID, never the proxy's URL or
+credentials.
+
+<Steps>
+
+1. **Open the panel** with `/proxy` in the console.
+
+2. **Add your proxies.** HTTP proxy URLs, with credentials if they need them.
+
+3. **Test them.** A test is a real request through the proxy, to
+   `https://ipinfo.io/json` by default, and reports the exit IP, location and latency.
+   Only `2xx` and `3xx` answers pass.
+
+4. **Choose a mode.**
+   - `single` sticks to one proxy and fails over when it is blocked.
+   - `pool` rotates through every healthy proxy.
+
+</Steps>
+
+## Retirement
+
+Three consecutive reported blocks retire a proxy. Blocks are often temporary and per
+target, so a retired proxy is re-tested automatically after 10 minutes and returns if
+it passes.
+
+## Storage
+
+The pool is a `0600` JSON file holding the mode, the test URL and the proxies. For
+scripts, point Parrier at a prepared file:
+
+```bash
+export PARRIER_PROXY_POOL=/path/to/proxies.json
+```
+
+<Aside>
+Proxy credentials never reach the model. Errors are redacted before an agent sees
+them.
+</Aside>

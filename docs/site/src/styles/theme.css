@@ -1,0 +1,254 @@
+/*
+ * Parrier brand for Starlight. The palette is the mark: a bone blade parrying a
+ * strike-red beam on black, with warm ash greys. It mirrors the console theme in
+ * internal/tui/tui.go: strike #FE422E / #B42E1D, pastel accent #F28B82 / #B04A40,
+ * bone #F0EDE5, ash #8E8A82 / #6E6A63.
+ */
+
+:root {
+	--sl-font: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+	--sl-font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+	--parrier-display: 'Inter Tight Variable', 'Inter Variable', ui-sans-serif, sans-serif;
+
+	--parrier-strike: #fe422e;
+	--parrier-bone: #f0ede5;
+
+	--sl-color-accent-low: #3b1712;
+	--sl-color-accent: #fe422e;
+	--sl-color-accent-high: #f28b82;
+
+	--sl-color-white: #f0ede5;
+	--sl-color-gray-1: #e4e0d7;
+	--sl-color-gray-2: #c8c3b9;
+	--sl-color-gray-3: #a29d94;
+	--sl-color-gray-4: #6f6b64;
+	--sl-color-gray-5: #34312d;
+	--sl-color-gray-6: #1a1917;
+	--sl-color-gray-7: #121211;
+	--sl-color-black: #0b0c0e;
+
+	--sl-color-bg-nav: #0b0c0e;
+	--sl-color-bg-sidebar: #0b0c0e;
+	--sl-color-hairline: #24221f;
+	--sl-color-hairline-light: #34312d;
+	--sl-color-bg-inline-code: #1d1c1a;
+
+	--sl-color-red-low: #3b1712;
+	--sl-color-red: #fe422e;
+	--sl-color-red-high: #f6b3ac;
+}
+
+:root[data-theme='light'] {
+	--parrier-strike: #b42e1d;
+	--parrier-bone: #2a2724;
+
+	--sl-color-accent-low: #f6dcd6;
+	--sl-color-accent: #b42e1d;
+	--sl-color-accent-high: #7f2116;
+
+	--sl-color-white: #1a1816;
+	--sl-color-gray-1: #2a2724;
+	--sl-color-gray-2: #45413c;
+	--sl-color-gray-3: #6e6a63;
+	--sl-color-gray-4: #9a958c;
+	--sl-color-gray-5: #d6d1c7;
+	--sl-color-gray-6: #ece8e0;
+	--sl-color-gray-7: #f5f2ec;
+	--sl-color-black: #fbfaf6;
+
+	--sl-color-bg-nav: #fbfaf6;
+	--sl-color-bg-sidebar: #fbfaf6;
+	--sl-color-hairline: #e6e1d8;
+	--sl-color-hairline-light: #d6d1c7;
+	--sl-color-bg-inline-code: #efebe3;
+
+	--sl-color-red-low: #f6dcd6;
+	--sl-color-red: #b42e1d;
+	--sl-color-red-high: #7f2116;
+}
+
+::selection {
+	background-color: color-mix(in srgb, var(--parrier-strike) 35%, transparent);
+}
+
+/* Type: Inter for reading, Inter Tight for display, like the banner wordmark. */
+h1,
+h2,
+h3,
+h4,
+.site-title,
+.hero h1,
+.card .title {
+	font-family: var(--parrier-display);
+	letter-spacing: -0.02em;
+}
+
+.sl-markdown-content h2 {
+	font-weight: 700;
+}
+
+.site-title {
+	gap: 0.55rem;
+	font-weight: 700;
+	font-size: 1.35rem;
+	text-transform: lowercase;
+	color: var(--sl-color-white);
+}
+
+.site-title img {
+	height: 1.7rem;
+	width: auto;
+}
+
+/* Links: underline in the accent, quiet until hover. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+	text-decoration-color: color-mix(in srgb, var(--sl-color-text-accent) 45%, transparent);
+	text-underline-offset: 0.2em;
+}
+
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+	text-decoration-color: var(--sl-color-text-accent);
+}
+
+/* Current page in the sidebar: a strike bar, not a filled pill. */
+.sidebar-content a[aria-current='page'] {
+	background: color-mix(in srgb, var(--parrier-strike) 12%, transparent);
+	color: var(--sl-color-white);
+	font-weight: 600;
+	box-shadow: inset 2px 0 0 var(--parrier-strike);
+	border-radius: 0 0.25rem 0.25rem 0;
+}
+
+/* Splash page. */
+:root[data-has-hero] body {
+	background:
+		radial-gradient(60rem 30rem at 15% -5%, color-mix(in srgb, var(--parrier-strike) 14%, transparent), transparent 70%),
+		var(--sl-color-black);
+}
+
+:root[data-has-hero] .main-frame,
+:root[data-has-hero] header.header {
+	background: transparent;
+}
+
+.hero {
+	padding-block: clamp(2.5rem, 6vw, 5rem) clamp(2rem, 4vw, 3rem);
+}
+
+.hero h1 {
+	font-size: clamp(2.6rem, 6vw, 4.25rem);
+	font-weight: 800;
+	line-height: 1.02;
+	letter-spacing: -0.035em;
+	text-wrap: balance;
+}
+
+.hero .tagline {
+	font-size: clamp(1.05rem, 2vw, 1.3rem);
+	color: var(--sl-color-gray-2);
+	max-width: 34rem;
+}
+
+/* The glowing mark sits on pure black; fade its square edge into the page. */
+:root:not([data-theme='light']) .hero > img {
+	-webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);
+	mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);
+}
+
+/* Cards. */
+.card {
+	border-color: var(--sl-color-hairline-light);
+	background: color-mix(in srgb, var(--sl-color-gray-6) 55%, transparent);
+	border-radius: 0.6rem;
+	transition: border-color 150ms ease;
+}
+
+.card:hover {
+	border-color: color-mix(in srgb, var(--parrier-strike) 55%, var(--sl-color-hairline-light));
+}
+
+.card .icon {
+	color: var(--parrier-strike);
+	background: color-mix(in srgb, var(--parrier-strike) 12%, transparent);
+	border: 0;
+	border-radius: 0.4rem;
+}
+
+/* Terminal frame for console screenshots. */
+.parrier-terminal {
+	margin-block: 2.5rem;
+	border: 1px solid var(--sl-color-hairline-light);
+	border-radius: 0.75rem;
+	overflow: hidden;
+	background: #0b0b0b;
+	box-shadow:
+		0 30px 80px -30px color-mix(in srgb, var(--parrier-strike) 30%, transparent),
+		0 1px 0 0 rgb(255 255 255 / 0.04) inset;
+}
+
+.parrier-terminal .bar {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	padding: 0.6rem 0.85rem;
+	border-bottom: 1px solid #24221f;
+	font: 500 0.75rem/1 var(--sl-font-mono);
+	color: #8e8a82;
+}
+
+.parrier-terminal .bar span:not(.label) {
+	width: 0.65rem;
+	height: 0.65rem;
+	border-radius: 50%;
+	background: #34312d;
+}
+
+.parrier-terminal .bar .label {
+	margin-inline-start: 0.6rem;
+}
+
+.parrier-terminal img {
+	display: block;
+	/* The source screenshot carries a 2px strip of terminal tabs on top. */
+	margin-top: -3px;
+	width: 100%;
+	height: auto;
+}
+
+/* Small uppercase label above a section. */
+.parrier-eyebrow {
+	margin-top: 3.5rem !important;
+	font: 600 0.75rem/1 var(--sl-font-mono);
+	text-transform: uppercase;
+	letter-spacing: 0.12em;
+	color: var(--parrier-strike);
+	margin-bottom: -0.5rem;
+}
+
+/* Primary buttons in the strike red, like the logo's beam. */
+.sl-link-button.primary {
+	background: var(--parrier-strike);
+	border-color: var(--parrier-strike);
+	color: var(--sl-color-black);
+	font-weight: 600;
+}
+
+.sl-link-button.primary:hover {
+	background: color-mix(in srgb, var(--parrier-strike) 85%, var(--sl-color-white));
+}
+
+/* Caution asides take the brand red instead of Starlight's orange. */
+.starlight-aside--caution {
+	--sl-color-asides-text-accent: var(--sl-color-accent-high);
+	--sl-color-asides-border: var(--parrier-strike);
+	background-color: color-mix(in srgb, var(--parrier-strike) 10%, transparent);
+}
+
+.sl-markdown-content :is(h2, h3) {
+	letter-spacing: -0.012em;
+}
+
+.parrier-eyebrow--first {
+	margin-top: 0 !important;
+	margin-bottom: 0.75rem;
+}

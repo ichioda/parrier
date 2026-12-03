@@ -1,0 +1,81 @@
+---
+title: How it works
+description: The lead agent, its workers, approvals, and the evidence bar a finding has to clear.
+---
+
+import { Steps, Aside, FileTree } from '@astrojs/starlight/components';
+
+A Parrier run is one **lead agent** directing a team of **workers**. The lead plans
+the engagement and decides what to test next. Workers do the testing, each with a
+narrow role and its own turn budget. Every command they run executes in a disposable
+sandbox container, never on your machine.
+
+## One run, start to finish
+
+<Steps>
+
+1. **Plan.** The lead reads the target, your task and the scan mode, then splits the
+   attack surface into work for recon, exploitation and validation workers.
+
+2. **Test in parallel.** Workers run in the background. The lead collects results as
+   they finish, so a fast worker's lead can be acted on while a slow one is still
+   running.
+
+3. **Record leads, not guesses.** Anything suspicious is recorded as a *lead*. A lead
+   is not a finding and never reaches the report on its own.
+
+4. **Prove impact.** A lead becomes a finding only once it is reproduced. Medium
+   severity and above also need proven impact. Each finding carries the input, the
+   result and a replay path.
+
+5. **Check coverage.** A coverage gate checks that the surface you asked for was
+   actually exercised before the run can finish. Profiles: `light`, `web-default`,
+   `api-default`, `android`.
+
+6. **Review and report.** A reviewer checks the findings, then Parrier writes the
+   report, one file per finding, and the machine-readable exports.
+
+</Steps>
+
+## Approvals
+
+Each tool call is classified by risk before it runs. Destructive commands, such as
+wiping a disk or rebooting a host, are always refused. The rest depends on the
+approval mode:
+
+| Mode | Behaviour |
+| --- | --- |
+| `supervised` | Default in the console. Risky calls wait for your approval. |
+| `auto` | Runs everything that is not forbidden. Default for headless runs. |
+| `manual` | Every call above read-only waits for you. |
+
+In the console, `/runmode` switches between interactive and full auto. For scripts,
+set `PARRIER_APPROVAL_POLICY`; see [Configuration](/reference/configuration/#approvals).
+
+## Playbooks
+
+Over 80 Markdown playbooks in `skills/` tell the agents how to test specific
+technologies and vulnerability classes. Add your own:
+
+<FileTree>
+- skills/
+  - reconnaissance/
+  - vulnerabilities/
+  - technologies/
+  - scan_modes/ quick, standard, deep
+  - custom/ **your playbooks go here**
+</FileTree>
+
+## What survives a crash
+
+A run checkpoints whenever it pauses for a decision, and its full timeline is written
+to `events.ndjson`. Resume an interrupted run with:
+
+```bash
+parrier --resume <run-name>
+```
+
+<Aside>
+The internals, including what is durable and what `--resume` can recover, are in
+[Runtime architecture](/reference/runtime/).
+</Aside>

@@ -10,16 +10,26 @@ An `android://<package>` target is an app already installed on the emulator or d
 
 ## The tools
 
-Six calls do the work, all of them host side.
+Seven calls do the work, all of them host side.
 
 - `ensure_frida` pushes the pinned frida-server 17.10.1 and starts it. Root is required, the sha256 is checked before anything is pushed, and the call is idempotent, so one early invocation covers the run.
 - `frida_list_apps(filter)` and `frida_list_procs(filter)` establish the package id and the pids before you write any script.
 - `frida_spawn_hook(package, script, timeout)` starts the app, loads your JS before the main thread resumes, then gathers `send()` output for the length of the window.
 - `frida_attach(target, script, timeout)` does the same against a package or pid that is already alive.
-- `frida_enumerate(pattern, kind=classes|methods, target, spawn)` covers the common case (listing classes or methods) without you writing a script, and answers in structured rows.
+- `frida_enumerate(pattern, kind=classes|methods|modules, target, spawn)` covers the common case (listing classes, methods, or native modules) without you writing a script, and answers in structured rows. `kind=modules` lists the loaded `.so` modules; with a pattern it also enumerates that module's exports (`Process.getModuleByName(n).getExportByName(e)` is the per-symbol frida-17 lookup).
+- `frida_script(mode, pattern, target, spawn, timeout)` runs a canned hooking script so you do not have to write the JS. Modes:
+  - `mode=unpin` — Java-layer certificate-pin removal, each technique isolated so a missing library never aborts the rest: OkHttp3 + legacy OkHttp `CertificatePinner`, Conscrypt `TrustManagerImpl` (`verifyChain`/`checkTrustedRecursive`/`checkServerTrusted`), a forced-permissive `X509TrustManager` (via `TrustManagerFactory.getTrustManagers` + `SSLContext.init`), Android `NetworkSecurityTrustManager`, TrustKit, Appmattus Certificate Transparency, and a generic `*!checkServerTrusted` fallback that emits a near-miss candidate list when it hooks nothing. Each install/fire is a `send({tag:"install.*"/"bypass.*"/...})`.
+  - `mode=native_unpin` — native BoringSSL in `libssl.so` (and Cronet `libcronet.so`/`libsscronet.so` when loaded). Swaps the verify callback at `SSL_CTX_set_custom_verify`/`SSL_set_custom_verify` (modern) or `SSL_CTX_set_verify` (classic) registration for an always-OK one. Use it when `unpin` still leaves traffic encrypted — native, Xamarin, or Cronet stacks never touch the Java pinner. Dumps `libssl.so` exports when the expected symbols are absent.
+  - `mode=flutter_unpin` — Flutter's statically-linked, symbol-stripped BoringSSL in `libflutter.so`. First scans exports; then, if you pass `pattern` as a `Memory.scan` byte signature for the verify function, scans the executable ranges and replaces the match with an always-OK stub. The signature is version + CPU-arch specific — you derive it from the target's own `libflutter.so`; empty `pattern` runs the export scan only and tells you to supply one.
+  - `mode=bypass` — keep the process alive and defeat common root checks: no-op `System.exit`/`Runtime.exit`/`Runtime.halt`, reflect every boolean `is*`/`detect*`/`check*` on RootBeer to false, lie from `File.exists` and libc `fopen`/`access`/`stat` only for suspect paths (su/magisk/busybox/…), and return a near-miss list of root/emulator classes.
+  - `mode=trace` — logs each call's `{args,retval,this}` for a `class!method` glob (deduped so a looping method does not flood the window; on zero hits returns a near-miss class list).
+  - `mode=http_capture` — logs OkHttp requests and responses.
+  Output and `script_errors` come back exactly like `frida_spawn_hook`. Try `unpin` first; if the capture (`http_capture` or your proxy) still shows TLS, escalate to `native_unpin`, and to `flutter_unpin` for a Flutter app (§8).
 - `pull_apk(package, device)` is how a dynamic target becomes a static one. Host-side `adb pull` copies the installed APKs into `apk/<pkg>/`, records size and sha256 per file, and marks the base APK `primary`, which is the input the static path in §7.4 wants.
 
 `exec_command` on the lab image carries `adb` and the frida CLI, pointed at the operator's adb server, so `adb shell input text/tap`, `logcat`, and `am start` are available there. Keep hooks in the frida_* tools regardless: they return structured results. Do not run `adb kill-server`, `adb start-server`, or `adb -a`. That server belongs to the operator and killing it drops every attached device. A stock image may not expose adb to `exec_command` at all; record that as a gap, because the frida tools keep working without it.
+
+No lab image (jadx/apktool missing)? The host-side `pull_apk` + `frida_*` + `hermes_decompile` need none. Do not apt/pip-install inside `exec_command`: the stock sandbox has a locked apt and a 64M `/tmp`. Only static dex decompile (jadx/apktool) needs the lab image, built with `parrier.ps1` / `parrier.sh build-lab`.
 
 ## 0. Session protocol (read before you write any JS)
 
@@ -44,6 +54,23 @@ import Java from 'frida-java-bridge';   // required, or Java is undefined
 
 Three rules for that line: it is a top-level ES `import`, it sits alone on its line, and it comes before any use. On iOS the equivalent is `ObjC from 'frida-objc-bridge'`. Leave the import out and compilation still succeeds cleanly; the failure shows up at runtime, which is why the error string above is worth memorizing.
 
+### Reading the result: `error_class` and `hint`
+
+Every result that failed, and every session that completed but produced nothing useful, carries a stable `error_class` token plus a one-line `hint`. Branch on the token instead of parsing the error prose — the token is the same string every run, the English is not. A result also carries `session` (`spawned`, `pid`, `resumed`, `detached_reason`) and `timing` (`window_s`, `elapsed_s`, `first_msg_s`, `last_msg_s`, `ended_early`), so you can tell "the hook never fired" from "the process died at second two" without a second device round-trip.
+
+| `error_class` | What it means | Next action |
+|---|---|---|
+| `device_unreachable` | No USB device answered frida. | Run `ensure_frida`, then retry. |
+| `process_not_running` | Attach target is not alive (`ProcessNotFoundError`). | Use `spawn=true`, or `frida_list_procs` to confirm the pid. |
+| `package_not_found` | Spawn could not find the application. | Wrong package id — confirm with `frida_list_apps`. |
+| `compile_error` | The script failed to compile. | Fix the JS syntax; the error names the file and line. |
+| `class_not_loaded` | A `ClassNotFoundException` came back in `script_errors`. | Class not loaded yet — `spawn=true` for startup classes, or enumerate to get the real name. |
+| `missing_bridge_import` | `ReferenceError: 'Java' is not defined`. | Add `import Java from 'frida-java-bridge';` at the top level. |
+| `process_died` | Session detached `process-terminated` with zero `send()` messages. | The app killed itself in-window — add root-check + `System.exit` overrides (`frida_script(mode="bypass")`), then retry. |
+| `no_messages` | Window ended, process alive, zero `send()` messages. | The hook never fired — invoke the path from JS (`Java.choose` + call) or bump the timeout. |
+
+`process_died` and `no_messages` ride on an otherwise `ok:true` result: the messages (if any) are still there, the token is only a diagnosis. The two silent-session tokens are the common crackme trap from the section above, named so you can act on them directly.
+
 ## 1. Enumerate before hooking
 
 ```text
@@ -55,6 +82,8 @@ frida_enumerate(kind="classes", pattern="", spawn=true)
 `kind="classes"` matches a case-sensitive substring against the Java class name. An empty pattern returns everything loaded, capped at 2000 rows. `kind="methods"` takes a glob shaped `class!method` with `*` wildcards, for example `*MainActivity!verify*`.
 
 Classes load as the app runs, so pass `spawn=true` when the names you need only exist at startup. Attach to a running app otherwise. Whatever comes back is your list of legitimate class names; put those in the hooks. A class name you invented returns a `script_errors` entry and nothing else.
+
+Sequence for a fresh run: `ensure_frida` once, `frida_list_apps` to fix the package id, then `frida_enumerate(spawn=true)` once (spawn starts the app; do not spawn again per call). `frida_enumerate` re-reads the class list until its count stabilises, so a just-spawned app still returns its app classes; if `total_loaded` looks tiny, retry with `frida_attach` to the now-running app. Prefer attach for an app that is already up, spawn only when you need startup-time classes or hooks.
 
 ## 2. JS cheatsheet
 

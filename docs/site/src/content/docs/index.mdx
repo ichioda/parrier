@@ -1,43 +1,87 @@
 ---
-title: Parrier
-description: A security testing console for authorized engagements.
+title: Find it. Prove it. Report it.
+description: Parrier is an autonomous black-box AI pentester. A lead agent plans, workers test, and nothing is reported until it is reproduced.
 template: splash
 hero:
-  tagline: Plan, run, and review authorized security tests with bounded agents.
+  tagline: Parrier is an autonomous black-box pentester for web apps, APIs, hosts and Android. A lead agent plans, workers test, and nothing is reported until it is reproduced.
+  image:
+    dark: ../../assets/brand/logo.png
+    light: ../../assets/mark-light.svg
+    alt: The Parrier mark, a blade parrying a red beam
   actions:
-    - text: Container runtime
-      link: /guides/container-runtime/
+    - text: Quick start
+      link: /start/quick-start/
       icon: right-arrow
-    - text: Privacy gateway
-      link: /guides/privacy-gateway/
-      icon: right-arrow
+    - text: How it works
+      link: /start/how-it-works/
       variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import { Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import home from '../../assets/brand/home.png';
+
+<p class="parrier-eyebrow parrier-eyebrow--first">Install</p>
+
+<Tabs syncKey="os">
+<TabItem label="Linux / macOS">
+```bash
+curl -fsSL https://parrier.udp.re/install | sh
+```
+</TabItem>
+<TabItem label="Windows">
+```powershell
+irm https://parrier.udp.re/install.ps1 | iex
+```
+</TabItem>
+</Tabs>
+
+Needs Docker with Compose v2. Nothing else lands on your machine. Then run
+`parrier chat`. [More in Quick start](/start/quick-start/).
+
+<div class="parrier-terminal not-content">
+	<div class="bar"><span></span><span></span><span></span><span class="label">parrier chat</span></div>
+	<Image src={home} alt="The Parrier console on launch: a target box, the model and budget line, and run history." />
+</div>
+
+<p class="parrier-eyebrow">What it does</p>
+
+## Proof before findings
 
 <CardGrid>
-	<Card title="Docker-only runtime" icon="setting">
-		The host runs Compose. Parrier, its tools, and every agent command stay in
-		containers. The daemon socket is reachable only through the allowlisting
-		proxy.
+	<Card title="Proof first" icon="approve-check">
+		Suspicions stay leads. A medium or higher finding needs proven impact, and
+		every finding carries its input, result and a replay path.
 	</Card>
-	<Card title="Bounded agents" icon="rocket">
-		A lead agent plans the engagement. Worker agents run scoped tasks under
-		budget, turn, concurrency, and target-policy limits.
+	<Card title="Web, API, host" icon="laptop">
+		Crawling, recon, injection and auth probes, and identity replay across
+		roles, run by scoped worker agents.
 	</Card>
-	<Card title="Evidence first" icon="approve-check">
-		Every finding carries input, result, and a replay path. Runs emit JSON,
-		Markdown, and CSV artifacts for review.
+	<Card title="Android" icon="mobile-android">
+		APK analysis, Frida hooks, SSL unpinning and traffic capture through
+		Caido, on a rooted device or emulator.
 	</Card>
-	<Card title="Privacy gateway" icon="lock">
-		Hosts, emails, keys, and other target data can be tokenized before a
-		model provider sees them, then restored in local artifacts.
+	<Card title="Contained" icon="setting">
+		Every command runs in a short-lived container behind an allowlisting
+		Docker proxy. Nothing runs on your machine.
+	</Card>
+	<Card title="Any model" icon="random">
+		OpenAI-compatible or Anthropic providers, per-role models and a shared
+		spend cap in USD.
+	</Card>
+	<Card title="Private by choice" icon="padlock">
+		The privacy gateway tokenizes hosts, emails, IPs and keys before a
+		provider sees them, then restores them in your local report.
 	</Card>
 </CardGrid>
 
+<p class="parrier-eyebrow">Read next</p>
+
 ## Start here
 
-- [Container runtime](/guides/container-runtime/): topology, networks, mounts, and proxy limits.
-- [Privacy gateway](/guides/privacy-gateway/): what leaves the run and what stays local.
-- [Events](/reference/events/): the engine-to-orchestrator contract.
+<CardGrid>
+	<LinkCard title="Quick start" description="Build the images, set a model, and run your first scan." href="/start/quick-start/" />
+	<LinkCard title="How it works" description="The lead and its workers, approvals, and what counts as a finding." href="/start/how-it-works/" />
+	<LinkCard title="Console" description="Commands and keys for the interactive console." href="/guides/console/" />
+	<LinkCard title="Configuration" description="Every setting that matters, as variables or a config file." href="/reference/configuration/" />
+</CardGrid>

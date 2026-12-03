@@ -45,6 +45,59 @@ import time
 MAX_MESSAGES = 1000
 MAX_DATA_BYTES = 8192
 
+# Stable error_class token -> next-action hint. One source of truth; the Go
+# side and the skill doc branch on the token, the model reads the hint. Keep in
+# sync with the table in skills/technologies/android_dynamic_frida.md.
+HINTS = {
+    "device_unreachable": "run ensure_frida, then retry",
+    "process_not_running": "target not running — use spawn=true, or frida_list_procs to confirm the pid",
+    "package_not_found": "wrong package id — confirm with frida_list_apps",
+    "compile_error": "JS failed to compile; check syntax",
+    "class_not_loaded": "class not loaded yet — spawn=true for startup classes, or enumerate to get the real name",
+    "missing_bridge_import": "add `import Java from 'frida-java-bridge';` at top level",
+    "process_died": "process died in-window — add root-check + System.exit overrides, then retry",
+    "no_messages": "hook never fired — invoke the path from JS (Java.choose+call) or bump timeout",
+}
+
+
+def classify_failure(error_text, exc_type=""):
+    """Map a hard failure's text/exception type to a stable error_class token.
+
+    Covers the failures that surface as an exception or a fail() string
+    (device, attach target, spawn package, compile). Script-side errors and
+    silent sessions are classified separately from collected messages.
+    """
+    low = (error_text or "").lower()
+    if "not reachable through frida" in low or "no usb device reachable" in low:
+        return "device_unreachable"
+    if exc_type == "ProcessNotFoundError" or "unable to find process" in low or "process not found" in low:
+        return "process_not_running"
+    if "unable to find application" in low:
+        return "package_not_found"
+    if "compile failed:" in low:
+        return "compile_error"
+    return None
+
+
+def classify_session(descriptions, detached_reason, send_count):
+    """Classify an otherwise-complete session that produced nothing useful.
+
+    descriptions: type==error message descriptions seen in the window.
+    send_count: number of non-error (send) messages collected.
+    Returns a token or None. Script errors win over silence.
+    """
+    for desc in descriptions:
+        if "ClassNotFoundException" in desc:
+            return "class_not_loaded"
+        if "'Java' is not defined" in desc or ("ReferenceError" in desc and "Java" in desc):
+            return "missing_bridge_import"
+    if send_count == 0:
+        if detached_reason == "process-terminated":
+            return "process_died"
+        return "no_messages"
+    return None
+
+
 # The two JS bridges a user script may import. They must be installed for the
 # compiler to resolve the import.
 AGENT_MANIFEST = {
@@ -60,8 +113,12 @@ def emit(obj):
     sys.stdout.flush()
 
 
-def fail(message):
-    emit({"ok": False, "error": str(message)})
+def fail(message, error_class=None):
+    obj = {"ok": False, "error": str(message)}
+    if error_class:
+        obj["error_class"] = error_class
+        obj["hint"] = HINTS.get(error_class, "")
+    emit(obj)
     return 1
 
 
@@ -181,8 +238,8 @@ def main(argv):
             device = frida.get_usb_device(timeout=max(0.5, args.connect_timeout))
     except Exception as exc:  # noqa: BLE001
         if args.device:
-            return fail("device %r not reachable through frida: %s" % (args.device, exc))
-        return fail("no USB device reachable through frida: %s" % exc)
+            return fail("device %r not reachable through frida: %s" % (args.device, exc), "device_unreachable")
+        return fail("no USB device reachable through frida: %s" % exc, "device_unreachable")
 
     if args.check_server:
         try:
@@ -226,13 +283,24 @@ def main(argv):
     # suspended.
     bundle, err = compile_script(frida, args.script)
     if err:
-        return fail(err)
+        return fail(err, classify_failure(err))
 
     messages = []
     truncated = False
+    error_descriptions = []   # type==error descriptions, for session classification
+    # Mutated from the frida message thread; plain dict avoids nonlocal races.
+    clock = {"origin": None, "first": None, "last": None}
 
     def on_message(message, data):
         nonlocal truncated
+        now = time.monotonic()
+        if clock["origin"] is not None:
+            rel = max(0.0, now - clock["origin"])
+            if clock["first"] is None:
+                clock["first"] = rel
+            clock["last"] = rel
+        if isinstance(message, dict) and message.get("type") == "error":
+            error_descriptions.append(str(message.get("description", "")))
         if len(messages) >= MAX_MESSAGES:
             truncated = True
             return
@@ -245,23 +313,42 @@ def main(argv):
                 entry["data_truncated"] = True
         messages.append(entry)
 
+    # Captured from the session's 'detached' callback (registered before load).
+    detached = {"reason": None}
+
+    def on_detached(reason, *_):
+        detached["reason"] = reason
+
     session = None
+    spawned_pid = None
+    resumed = False
     try:
-        spawned_pid = None
         if args.spawn:
             spawned_pid = device.spawn([args.spawn])
             session = device.attach(spawned_pid)
         else:
             target = args.attach
             session = device.attach(int(target) if target.isdigit() else target)
+        # Register detached BEFORE load so a process that dies during load is
+        # still attributed ('process-terminated' vs a clean window end).
+        session.on("detached", on_detached)
         script = session.create_script(bundle)
         script.on("message", on_message)
+        window = max(0.0, min(args.timeout, 300.0))
+        clock["origin"] = time.monotonic()
         script.load()
         if spawned_pid is not None:
             device.resume(spawned_pid)
-        time.sleep(max(0.0, min(args.timeout, 300.0)))
+            resumed = True
+        # Poll instead of one sleep so a detached process ends the window early.
+        deadline = clock["origin"] + window
+        while time.monotonic() < deadline:
+            if detached["reason"] is not None:
+                break
+            time.sleep(0.05)
     except Exception as exc:  # noqa: BLE001
-        return fail("%s: %s" % (type(exc).__name__, exc))
+        text = "%s: %s" % (type(exc).__name__, exc)
+        return fail(text, classify_failure(text, type(exc).__name__))
     finally:
         if session is not None:
             try:
@@ -269,7 +356,37 @@ def main(argv):
             except Exception:  # noqa: BLE001 - process may already be gone
                 pass
 
-    emit({"ok": True, "messages": messages, "truncated": truncated})
+    elapsed = (time.monotonic() - clock["origin"]) if clock["origin"] is not None else 0.0
+    window = max(0.0, min(args.timeout, 300.0))
+    error_count = len(error_descriptions)
+    send_count = len(messages) - error_count
+    result = {
+        "ok": True,
+        "messages": messages,
+        "truncated": truncated,
+        "message_count": len(messages),
+        "error_count": error_count,
+        "session": {
+            "spawned": bool(args.spawn),
+            "pid": int(spawned_pid or 0),
+            "resumed": resumed,
+            "detached_reason": detached["reason"],
+        },
+        "timing": {
+            "window_s": round(window, 3),
+            "elapsed_s": round(elapsed, 3),
+            "first_msg_s": clock["first"],
+            "last_msg_s": clock["last"],
+            "ended_early": detached["reason"] is not None and elapsed < window - 0.1,
+        },
+    }
+    # Diagnose a complete-but-useless session so the model can branch without a
+    # device round-trip. Messages stay intact; this only annotates.
+    token = classify_session(error_descriptions, detached["reason"], send_count)
+    if token:
+        result["error_class"] = token
+        result["hint"] = HINTS.get(token, "")
+    emit(result)
     return 0
 
 

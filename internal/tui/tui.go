@@ -110,10 +110,13 @@ type theme struct {
 func newTheme(isDark bool) theme {
 	lightDark := lipgloss.LightDark(isDark)
 	// The palette is the Parrier mark: a bone blade parrying a strike-red
-	// beam on black, with warm ash glow. Accent is the strike: #FE422E on dark
-	// (≈4.8:1 on #1e1e1e, ≈6:1 on black), a deeper #B42E1D on light (≈6.3:1 on
-	// white). Bone is the blade, and becomes ink on a light background.
-	accent := lightDark(lipgloss.Color("#B42E1D"), lipgloss.Color("#FE422E"))
+	// beam on black, with warm ash glow. The strike #FE422E (#B42E1D on light)
+	// stays bright in the logo only. The UI accent is a pastel red: #F28B82 on
+	// dark (≈7:1 on #1e1e1e), a dusty #B04A40 on light (≈5.5:1 on white, a
+	// true pastel would fail contrast there). Bone is the blade, and becomes
+	// ink on a light background.
+	strike := lightDark(lipgloss.Color("#B42E1D"), lipgloss.Color("#FE422E"))
+	accent := lightDark(lipgloss.Color("#B04A40"), lipgloss.Color("#F28B82"))
 	bone := lightDark(lipgloss.Color("#2A2724"), lipgloss.Color("#F0EDE5"))
 	// Dim carries real content (labels, hints, footer), so it must still clear
 	// WCAG 4.5:1: warm ash #6E6A63 on white ≈ 5.4:1, #8E8A82 on #1e1e1e ≈ 4.8:1.
@@ -124,7 +127,7 @@ func newTheme(isDark bool) theme {
 	t.dark = isDark
 	t.wordmark = lipgloss.NewStyle().Foreground(bone).Bold(true)
 	t.markBlade = lipgloss.NewStyle().Foreground(bone)
-	t.markStrike = lipgloss.NewStyle().Foreground(accent)
+	t.markStrike = lipgloss.NewStyle().Foreground(strike)
 	t.muted = lipgloss.NewStyle().Foreground(dim)
 	t.selected = lipgloss.NewStyle().Foreground(accent).Bold(true)
 	t.box = lipgloss.NewStyle().

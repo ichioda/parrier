@@ -206,8 +206,6 @@ services:
     build:
       context: containers
       dockerfile: Dockerfile.sandbox
-      args:
-        BASE_IMAGE: ${PARRIER_SANDBOX_BASE_IMAGE:?set PARRIER_SANDBOX_BASE_IMAGE to the sandbox base image}
     image: parrier-sandbox:local
 
   lab:

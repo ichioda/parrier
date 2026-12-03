@@ -1,22 +1,187 @@
-# Parrier sandbox image: a base image supplied at build time (BASE_IMAGE) plus
-# the SecLists wordlists at /usr/share/seclists, so a bare ffuf or dirsearch run
-# has content-discovery lists to read.
+# Parrier sandbox image: the disposable container every agent command runs in.
 #
-# `./parrier.sh build` or `./parrier.ps1 build` builds it as
-# parrier-sandbox:local. Parrier probes for that exact tag and uses it in place
-# of the published image when present; the Android lab image builds on top of it.
+# Self-contained, built from Debian slim. It carries the recon/web/static
+# toolbox named in internal/tools/build.go (sandboxToolbox), a Python venv at
+# /app/.venv, caido-cli for the proxy sidecar, Chromium for browser work, and a
+# SecLists subset at /usr/share/seclists. The Android lab image
+# (containers/Dockerfile.lab) builds on top of this one.
+#
+# Build (multi-arch via buildx):
+#   docker buildx build -f containers/Dockerfile.sandbox \
+#     --platform linux/amd64,linux/arm64 -t <ns>/parrier-sandbox:0.1.0 .
+#
+# The build runs each tool's --version at the end, so a missing or broken
+# binary fails the build instead of an engagement.
+#
+# AGENT-BROWSER: the `browser` tool drives an `agent-browser` CLI that this
+# image does NOT ship (it is a separate binary, not an OS package). Without it
+# the browser tool fails honestly (internal/tools/browser.go) and nothing else
+# breaks; exec_command can still drive Chromium directly. Add agent-browser to
+# this image, or set PARRIER_BROWSER_BIN, once its binary is available.
 
-ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
-
+# ---- tool versions (pinned; each verified against the release checksums) ----
+ARG NAABU_VERSION=2.8.0
+ARG SUBFINDER_VERSION=2.17.0
+ARG HTTPX_VERSION=1.13.0
+ARG KATANA_VERSION=1.9.0
+ARG INTERACTSH_VERSION=1.4.1
+ARG FFUF_VERSION=2.3.0
+ARG GITLEAKS_VERSION=8.30.1
+ARG TRUFFLEHOG_VERSION=3.100.1
+ARG GOSPIDER_VERSION=1.1.6
+ARG NUCLEI_VERSION=3.11.1
 ARG SECLISTS_VERSION=2026.2
-USER root
-RUN mkdir -p /usr/share/seclists \
- && curl -fsSL --retry 5 \
-        "https://github.com/danielmiessler/SecLists/archive/refs/tags/${SECLISTS_VERSION}.tar.gz" \
-    | tar -xz --strip-components=1 -C /usr/share/seclists \
- && test -s /usr/share/seclists/Discovery/Web-Content/common.txt \
- && ln -sfn /usr/share/seclists /usr/share/wordlists
+# Caido 0.5x matches the sidecar bootstrap in internal/caido/caido.go. Set
+# CAIDO_VERSION=none to build without Caido (confirm redistribution terms with
+# caido.io before publishing an image that bundles it).
+ARG CAIDO_VERSION=0.53.1
+
+# ---- stage 1: fetch and verify the prebuilt Go tool binaries ----
+FROM debian:bookworm-slim AS fetch
+ARG TARGETARCH
+ARG NAABU_VERSION
+ARG SUBFINDER_VERSION
+ARG HTTPX_VERSION
+ARG KATANA_VERSION
+ARG INTERACTSH_VERSION
+ARG FFUF_VERSION
+ARG GITLEAKS_VERSION
+ARG TRUFFLEHOG_VERSION
+ARG GOSPIDER_VERSION
+ARG NUCLEI_VERSION
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip tar \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /dl
+# Build context is containers/ (see docker-compose.yml), so this path is
+# relative to that directory.
+COPY fetch-tool.sh /usr/local/bin/fetch-tool
+RUN chmod +x /usr/local/bin/fetch-tool && mkdir -p /out/bin
+# ProjectDiscovery tools: <tool>_<ver>_linux_<arch>.zip, checksums <repo>_<ver>_checksums.txt
+RUN fetch-tool pd naabu           "$NAABU_VERSION"      naabu            "$TARGETARCH"
+RUN fetch-tool pd subfinder       "$SUBFINDER_VERSION"  subfinder        "$TARGETARCH"
+RUN fetch-tool pd httpx           "$HTTPX_VERSION"      httpx            "$TARGETARCH"
+RUN fetch-tool pd katana          "$KATANA_VERSION"     katana           "$TARGETARCH"
+RUN fetch-tool pd interactsh      "$INTERACTSH_VERSION" interactsh-client "$TARGETARCH"
+RUN fetch-tool pd nuclei          "$NUCLEI_VERSION"     nuclei           "$TARGETARCH"
+# Others, each with its own asset naming.
+RUN fetch-tool ffuf       "$FFUF_VERSION"       "$TARGETARCH"
+RUN fetch-tool gitleaks   "$GITLEAKS_VERSION"   "$TARGETARCH"
+RUN fetch-tool trufflehog "$TRUFFLEHOG_VERSION" "$TARGETARCH"
+RUN fetch-tool gospider   "$GOSPIDER_VERSION"   "$TARGETARCH"
+
+# ---- stage 2: fetch Caido (optional) ----
+FROM debian:bookworm-slim AS caido
+ARG TARGETARCH
+ARG CAIDO_VERSION
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl tar \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; mkdir -p /out; \
+    if [ "$CAIDO_VERSION" = "none" ]; then \
+        echo "Caido excluded (CAIDO_VERSION=none)"; \
+    else \
+        case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+            amd64) CARCH=x86_64 ;; \
+            arm64) CARCH=aarch64 ;; \
+            *) echo "unsupported arch ${TARGETARCH:-$(dpkg --print-architecture)}" >&2; exit 1 ;; \
+        esac; \
+        url="https://caido.download/releases/v${CAIDO_VERSION}/caido-cli-v${CAIDO_VERSION}-linux-${CARCH}.tar.gz"; \
+        curl -fsSL --retry 5 -o /tmp/caido.tgz "$url"; \
+        tar -xzf /tmp/caido.tgz -C /out; \
+        test -x /out/caido-cli; \
+    fi
+
+# ---- stage 3: runtime ----
+FROM debian:bookworm-slim AS sandbox
+ARG SECLISTS_VERSION
+ENV DEBIAN_FRONTEND=noninteractive \
+    PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+# OS toolbox: recon/network, scripting runtimes, and Chromium for browser work.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates curl wget git jq perl openssl gdb \
+        nmap ncat netcat-traditional dnsutils whois iproute2 procps \
+        python3 python3-venv python3-pip \
+        nodejs npm \
+        chromium \
+        unzip zip xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# Unprivileged user and the layout the engine and lab image expect:
+# /app/.venv (Python venv), /app/certs (proxy CA), /workspace (run cwd).
+RUN groupadd --gid 1000 pentester \
+ && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/pentester --shell /bin/bash pentester \
+ && mkdir -p /app/certs /workspace \
+ && python3 -m venv /app/.venv \
+ && /app/.venv/bin/pip install --no-cache-dir --upgrade pip \
+ && /app/.venv/bin/pip install --no-cache-dir mitmproxy wafw00f arjun dirsearch \
+ && chown -R pentester:pentester /app /workspace
+
+# sqlmap and jwt_tool: git-cloned Python tools run on the /app/.venv interpreter
+# through thin wrapper scripts on PATH (their names are called bare by the tools).
+RUN set -eu; \
+    git clone --depth 1 --branch 1.10.11 https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
+    printf '#!/bin/sh\nexec /app/.venv/bin/python /opt/sqlmap/sqlmap.py "$@"\n' > /usr/local/bin/sqlmap; \
+    chmod +x /usr/local/bin/sqlmap; \
+    git clone --depth 1 --branch v2.3.0 https://github.com/ticarpi/jwt_tool /opt/jwt_tool; \
+    /app/.venv/bin/pip install --no-cache-dir termcolor cprint pycryptodomex requests ratelimit; \
+    printf '#!/bin/sh\nexec /app/.venv/bin/python /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool; \
+    chmod +x /usr/local/bin/jwt_tool
+
+# Node-based static-analysis helpers.
+RUN npm install -g --no-audit --no-fund retire js-beautify \
+ && npm cache clean --force
+
+# Prebuilt Go binaries and Caido from the fetch stages.
+COPY --from=fetch /out/bin/ /usr/local/bin/
+COPY --from=caido /out/ /usr/local/bin/
+
+# A self-signed CA for the Caido proxy, served to the device as /ca.crt and
+# imported by caido-cli as /app/certs/ca.p12. Baked so a fresh run has a stable
+# CA without generating one per container.
+RUN set -eu; \
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+        -keyout /app/certs/ca.key -out /app/certs/ca.crt \
+        -subj "/CN=Parrier Proxy CA/O=Parrier" >/dev/null 2>&1; \
+    openssl pkcs12 -export -nokeys -in /app/certs/ca.crt \
+        -out /app/certs/ca.p12 -passout pass: 2>/dev/null \
+        || openssl pkcs12 -export -in /app/certs/ca.crt -inkey /app/certs/ca.key \
+            -out /app/certs/ca.p12 -passout pass: 2>/dev/null; \
+    chown -R pentester:pentester /app/certs
+
+# SecLists subset: Discovery lists only (content and DNS), not the multi-GB
+# password corpora, so the image stays small while ffuf/dirsearch have lists.
+RUN set -eu; \
+    mkdir -p /usr/share/seclists; \
+    curl -fsSL --retry 5 -o /tmp/sl.tgz \
+        "https://github.com/danielmiessler/SecLists/archive/refs/tags/${SECLISTS_VERSION}.tar.gz"; \
+    tar -xz -C /usr/share/seclists --strip-components=1 \
+        -f /tmp/sl.tgz --wildcards '*/Discovery/*'; \
+    rm -f /tmp/sl.tgz; \
+    test -s /usr/share/seclists/Discovery/Web-Content/common.txt; \
+    ln -sfn /usr/share/seclists /usr/share/wordlists
+
+# Prove every shipped tool is usable; fail the build otherwise.
+RUN set -eu; \
+    for t in nmap ncat curl wget jq git perl openssl gdb dig whois python3 node \
+             naabu subfinder httpx katana interactsh-client ffuf gitleaks trufflehog \
+             gospider nuclei mitmproxy wafw00f arjun dirsearch sqlmap jwt_tool \
+             retire js-beautify chromium; do \
+        command -v "$t" >/dev/null || { echo "MISSING: $t" >&2; exit 1; }; \
+    done; \
+    test -f /app/certs/ca.p12; \
+    echo "sandbox toolbox ok"
 
 USER pentester
 WORKDIR /workspace
+
+# jwt_tool writes its config to $HOME/.jwt_tool/jwtconf.ini on first run and
+# exits WITHOUT decoding. Each agent call runs in a fresh container, so without
+# a baked config every call would hit that first-run path and never decode.
+# Generate it now, as pentester, so the config ships in the image.
+RUN jwt_tool >/dev/null 2>&1 || true; \
+    test -f /home/pentester/.jwt_tool/jwtconf.ini

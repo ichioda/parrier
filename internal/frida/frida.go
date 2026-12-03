@@ -101,15 +101,42 @@ func driverPath() (string, error) {
 
 // Result is one driver invocation's decoded JSON.
 type Result struct {
-	OK        bool              `json:"ok"`
-	Error     string            `json:"error,omitempty"`
-	Messages  []json.RawMessage `json:"messages,omitempty"`
-	Items     json.RawMessage   `json:"items,omitempty"`
-	Count     int               `json:"count,omitempty"`
-	Version   string            `json:"version,omitempty"`
-	Host      string            `json:"host,omitempty"`
-	Processes int               `json:"processes,omitempty"`
-	Truncated bool              `json:"truncated,omitempty"`
+	OK         bool              `json:"ok"`
+	Error      string            `json:"error,omitempty"`
+	ErrorClass string            `json:"error_class,omitempty"`
+	Hint       string            `json:"hint,omitempty"`
+	Messages   []json.RawMessage `json:"messages,omitempty"`
+	Items      json.RawMessage   `json:"items,omitempty"`
+	Count      int               `json:"count,omitempty"`
+	Version    string            `json:"version,omitempty"`
+	Host       string            `json:"host,omitempty"`
+	Processes  int               `json:"processes,omitempty"`
+	Truncated  bool              `json:"truncated,omitempty"`
+	// Populated only for spawn/attach sessions (see driver.py step 1/2).
+	Session      *Session `json:"session,omitempty"`
+	Timing       *Timing  `json:"timing,omitempty"`
+	MessageCount int      `json:"message_count,omitempty"`
+	ErrorCount   int      `json:"error_count,omitempty"`
+}
+
+// Session describes how the spawn/attach session was established and why it
+// ended. DetachedReason is one of frida's reasons ('process-terminated',
+// 'connection-terminated', 'application-requested', 'server-terminated') or
+// empty when the session was still attached at window end.
+type Session struct {
+	Spawned        bool   `json:"spawned"`
+	Pid            int    `json:"pid"`
+	Resumed        bool   `json:"resumed"`
+	DetachedReason string `json:"detached_reason"`
+}
+
+// Timing is the monotonic-clock view of the collection window, in seconds.
+type Timing struct {
+	WindowS    float64 `json:"window_s"`
+	ElapsedS   float64 `json:"elapsed_s"`
+	FirstMsgS  float64 `json:"first_msg_s"`
+	LastMsgS   float64 `json:"last_msg_s"`
+	EndedEarly bool    `json:"ended_early"`
 }
 
 // Message is one flattened script message. Payload is the send() payload;
@@ -119,8 +146,9 @@ type Message struct {
 	Payload       json.RawMessage `json:"payload,omitempty"`
 	Description   string          `json:"description,omitempty"`
 	Stack         string          `json:"stack,omitempty"`
-	FileName      string          `json:"file_name,omitempty"`
-	LineNumber    int             `json:"line_number,omitempty"`
+	FileName      string          `json:"fileName,omitempty"`
+	LineNumber    int             `json:"lineNumber,omitempty"`
+	ColumnNumber  int             `json:"columnNumber,omitempty"`
 	DataBase64    string          `json:"data_base64,omitempty"`
 	DataTruncated bool            `json:"data_truncated,omitempty"`
 }
