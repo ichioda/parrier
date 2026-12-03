@@ -451,10 +451,12 @@ func Load(env Env) (Settings, error) {
 		return Settings{}, fmt.Errorf("PARRIER_SANDBOX=%q is not supported: Parrier runs commands only in its Docker sandbox (host execution was removed)", v)
 	}
 	if v, ok := lookup(hostRunsAliases); ok {
-		s.HostRunsDir = filepath.ToSlash(strings.TrimSpace(v))
+		// Host paths come from a Windows or Unix host, but the engine runs on Linux
+		// where filepath.ToSlash leaves backslashes alone: convert them explicitly.
+		s.HostRunsDir = strings.ReplaceAll(strings.TrimSpace(v), `\`, "/")
 	}
 	if v, ok := lookup(hostTargetsAliases); ok {
-		s.HostTargetsDir = filepath.ToSlash(strings.TrimSpace(v))
+		s.HostTargetsDir = strings.ReplaceAll(strings.TrimSpace(v), `\`, "/")
 	}
 	if v, ok := lookup(sandboxImageAliases); ok {
 		s.SandboxImage, s.SandboxImageExplicit = v, true

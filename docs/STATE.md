@@ -1,0 +1,40 @@
+# Project state
+
+The single page that says where Parrier is right now. Keep it true in the same
+change that makes it false ([rules](../CONTRIBUTING.md#5-keep-the-state-true)).
+`go test ./internal/repostate` checks the parts a machine can check.
+
+**Release:** 0.1.1 (2026-12-03) · alpha · images under `ichioda/` on Docker Hub
+**Gate:** `make check` green on `main` as of 2026-12-03
+
+## In flight
+
+Specs that are draft, approved or in progress. Each line: spec link · status · owner.
+
+- none
+
+## Known issues
+
+- `govulncheck` has not been run yet. CI runs it; fix or record what it finds.
+- Under Go 1.27, `bytedance/sonic` (via eino) prints a warning and falls back
+  to `encoding/json`. Harmless; it goes away when sonic supports 1.27.
+- No linter beyond `go vet`. golangci-lint is deferred until it supports the
+  `go.mod` Go version.
+
+## Next
+
+- Report export to SysReptor: [REPORT_EXPORT_FUTURE.md](REPORT_EXPORT_FUTURE.md). Not started.
+
+## Decisions
+
+Newest first. One line each: date, decision, why. Link a spec when there is one.
+
+- 2026-12-03: Quality gates are `make check` locally, in CI and (as
+  `make quick`) in a Claude Code Stop hook. Repo state is enforced by Go tests in
+  `internal/repostate`, not a separate tool, so the gate runs anywhere Go runs.
+- 2026-12-03: Host paths from `PARRIER_HOST_*_DIR` have backslashes converted
+  explicitly, because the engine runs on Linux, where `filepath.ToSlash` does nothing.
+- 2026-12-03: Images publish under the `ichioda` Docker Hub namespace; docs deploy to Vercel.
+- Before 0.1.0: execution is Docker-only. The host backend was removed
+  ([CONTAINER.md](CONTAINER.md)).
+- Before 0.1.0: the engine/orchestrator event contract is v2, changed only additively ([EVENTS.md](EVENTS.md)).
