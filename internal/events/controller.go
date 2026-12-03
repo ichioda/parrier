@@ -256,6 +256,24 @@ func (c *Controller) PauseAgent(agent string) {
 	c.notice(cancelledNotice("pause ["+agent+"]", n))
 }
 
+// ResumeAgent releases ONE agent's pause. The run-level state and other agents'
+// pauses are untouched, and no run status is emitted.
+func (c *Controller) ResumeAgent(agent string) {
+	c.mu.Lock()
+	delete(c.agentPaused, agent)
+	c.mu.Unlock()
+}
+
+// InterruptFor cancels one agent's in-flight model calls without pausing it;
+// the agent's next call proceeds normally. Returns how many were cancelled.
+func (c *Controller) InterruptFor(agent string) int {
+	n := c.cancelInFlightFor(agent)
+	if n > 0 {
+		c.notice(cancelledNotice("interrupt ["+agent+"]", n))
+	}
+	return n
+}
+
 // Pause enters the paused state. Repeated pauses are idempotent. An in-flight
 // model call is aborted; the next Gate holds the run until Resume.
 func (c *Controller) Pause() {

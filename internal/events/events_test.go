@@ -361,3 +361,31 @@ func TestControllerRegisterAfterPauseIsCancelled(t *testing.T) {
 		t.Fatal("registered a live call while seized")
 	}
 }
+
+func TestResumeAgentClearsOnlyThatAgent(t *testing.T) {
+	var statuses []string
+	c := NewController(ControllerHooks{OnStatus: func(s string) { statuses = append(statuses, s) }})
+	c.PauseAgent("a")
+	c.PauseAgent("b")
+	c.ResumeAgent("a")
+	c.mu.Lock()
+	a, b := c.agentPaused["a"], c.agentPaused["b"]
+	c.mu.Unlock()
+	if a || !b || c.Paused() || len(statuses) != 0 {
+		t.Fatalf("a=%v b=%v statuses=%v", a, b, statuses)
+	}
+}
+
+func TestInterruptForCancelsOnlyThatAgent(t *testing.T) {
+	c := NewController(ControllerHooks{})
+	ctxA, relA := c.RegisterFor(context.Background(), "a")
+	ctxB, relB := c.RegisterFor(context.Background(), "b")
+	defer relA()
+	defer relB()
+	if n := c.InterruptFor("a"); n != 1 {
+		t.Fatalf("n=%d", n)
+	}
+	if ctxA.Err() == nil || ctxB.Err() != nil {
+		t.Fatal("wrong agent cancelled")
+	}
+}

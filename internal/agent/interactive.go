@@ -26,10 +26,10 @@ type controlLine struct {
 	Scope     string  `json:"scope"`
 	Turns     int     `json:"turns"`
 	BudgetUSD float64 `json:"budget_usd"`
-	// Interrupt requests that a lead steer preempt the current turn at the next
-	// safe point (WithPreempt(AfterToolCalls)) instead of waiting for the turn
-	// to end. A worker steer with interrupt is delivered via the worker's
-	// in-flight AgentTool context, not its inbox.
+	// Interrupt requests that a steer cancel the target agent's in-flight model
+	// call so the message is read at its next call instead of after the current
+	// one finishes. The text is still delivered through the controller queue
+	// (lead) or the worker's inbox; interrupt only shortens the wait.
 	Interrupt bool `json:"interrupt"`
 }
 
@@ -141,9 +141,17 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 		}
 		switch item.Kind {
 		case KindPause:
-			ctrl.Pause()
+			if item.Agent != "" {
+				ctrl.PauseAgent(item.Agent)
+			} else {
+				ctrl.Pause()
+			}
 		case KindResume:
-			ctrl.Resume()
+			if item.Agent != "" {
+				ctrl.ResumeAgent(item.Agent)
+			} else {
+				ctrl.Resume()
+			}
 		case KindSeize:
 			ctrl.Seize(item.Reason)
 		case KindDecision:
@@ -166,17 +174,22 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 			}
 		case KindSteer:
 			if item.targetsLead() {
+				ctrl.QueueInstructionFor("lead", item.Text)
 				if wantsPreempt(line) {
-					lead.PushWithPreempt(item)
-				} else {
-					lead.Push(item)
+					ctrl.InterruptFor("lead")
+				}
+				if notice != nil {
+					notice("steer queued for lead")
 				}
 			} else if workerReg != nil && workerReg.Steer(item.Agent, item.Text) {
+				if wantsPreempt(line) {
+					ctrl.InterruptFor(item.Agent)
+				}
 				if notice != nil {
 					notice("steer delivered to worker " + item.Agent)
 				}
 			} else if notice != nil {
-				notice("worker steer not delivered (unknown worker): " + item.Agent)
+				notice("worker steer not delivered (not running): " + item.Agent)
 			}
 		case KindStopAgent:
 			if workerReg != nil && workerReg.StopAgent(item.Agent) {
