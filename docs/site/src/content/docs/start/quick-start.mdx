@@ -18,9 +18,14 @@ attack traffic.
 1. **Install.**
 
    <Tabs syncKey="os">
-   <TabItem label="Linux / macOS">
+   <TabItem label="Linux">
    ```bash
    curl -fsSL https://parrier.udp.re/install | sh
+   ```
+   </TabItem>
+   <TabItem label="macOS">
+   ```bash
+   curl -fsSL https://parrier.udp.re/install-mac | sh
    ```
    </TabItem>
    <TabItem label="Windows">
@@ -34,8 +39,10 @@ attack traffic.
    launcher and a `docker-compose.yml` to `~/.parrier`, and pulls the engine and proxy
    images. The ~3 GB sandbox image downloads on your first scan.
 
-   On Linux and macOS, add `~/.parrier/bin` to your `PATH` if the installer asks. On
-   Windows it does that for you; open a new terminal afterwards.
+   On Linux, add `~/.parrier/bin` to your `PATH` if the installer asks. On macOS and
+   Windows it does that for you; open a new terminal afterwards. The macOS installer
+   also starts Docker Desktop or OrbStack if it is not running. On Apple Silicon the
+   images run emulated; turn on Rosetta in Docker Desktop's settings to speed them up.
 
 2. **Open the console.**
 

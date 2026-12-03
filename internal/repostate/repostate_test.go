@@ -124,3 +124,36 @@ func TestReleaseVersionPinsAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// heredoc returns the body of the first heredoc opened by open and closed by a
+// line equal to end, without lines naming the published installer URL (each
+// script's launcher re-runs its own installer on `parrier update`).
+func heredoc(t *testing.T, script, open, end string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(script, open+"\n")
+	if !ok {
+		t.Fatalf("no heredoc %q", open)
+	}
+	var keep []string
+	for _, line := range strings.Split(rest, "\n") {
+		if line == end {
+			return strings.Join(keep, "\n")
+		}
+		if !strings.Contains(line, "parrier.udp.re/install") {
+			keep = append(keep, line)
+		}
+	}
+	t.Fatalf("heredoc %q never closed by %q", open, end)
+	return ""
+}
+
+// The macOS installer writes the same compose file and launcher as the Linux
+// one, so a fix to either cannot silently skip the other.
+func TestInstallersShareComposeAndLauncher(t *testing.T) {
+	linux, mac := read(t, "install/install.sh"), read(t, "install/install-macos.sh")
+	for _, h := range [][2]string{{"<<YAML", "YAML"}, {"<<'LAUNCH'", "LAUNCH"}} {
+		if heredoc(t, linux, h[0], h[1]) != heredoc(t, mac, h[0], h[1]) {
+			t.Errorf("install.sh and install-macos.sh differ inside the %s heredoc", h[1])
+		}
+	}
+}
