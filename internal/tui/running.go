@@ -463,16 +463,16 @@ func (r *runScreen) poll(force bool) {
 // finding flash, budget tween, the delivery dots, and the detached-from-tail
 // counter.
 func (r *runScreen) track(snap Snapshot, now time.Time) {
-	// Delivery dots. The engine publishes no instruction-drain event
-	// (Controller.TakeInstructions drains the queue and writes messages.json,
-	// never an events.ndjson line), so the dot is an honest proxy, not per-message
-	// truth: a send is `○ queued`, and it becomes `● delivered` when a LATER model
-	// turn lands than the one it was sent during. Ceiling: an instruction the
-	// engine drains without a new budget_updated (a run that ends first, or a
-	// model that never bills a turn) stays ○ forever. The exact drain signal is an
-	// engine addition later; until then this never claims more than it can see.
+	// Delivery dots follow instruction_delivered: per target, the oldest N
+	// echoes are delivered, N = the engine's cumulative count for that agent.
+	used := map[string]int{}
 	for i := range r.echoes {
-		if !r.echoes[i].Delivered && snap.Turns > r.echoes[i].Turn {
+		k := r.echoes[i].Agent
+		if k == "" {
+			k = "lead"
+		}
+		used[k]++
+		if used[k] <= snap.Delivered[k] {
 			r.echoes[i].Delivered = true
 		}
 	}
@@ -1495,23 +1495,24 @@ func decisionDigit(key string) (int, bool) {
 // instead of waiting on the engine's own decision_resolved (EventState
 // guards that later event against a now-unknown id, so it is a no-op), and
 // leaves a notice either way.
-func (r *runScreen) sendDecision(id, decision, scope string) {
+func (r *runScreen) sendDecision(id, decision, scope string) bool {
 	if r.sup == nil {
 		r.notice("no supervisor · decision not sent")
-		return
+		return false
 	}
 	if err := r.sup.SendDecision(id, decision, scope, ""); err != nil {
 		if errors.Is(err, ErrChildNotRunning) {
 			r.notice("child not running · decision not sent")
-			return
+			return false
 		}
 		r.notice(err.Error())
-		return
+		return false
 	}
 	if r.state != nil {
 		r.state.ResolveDecision(id)
 	}
 	r.notice("sent: " + decision)
+	return true
 }
 
 // sendFreeformDecision answers a pending request_decision whose tool offered
@@ -1520,10 +1521,11 @@ func (r *runScreen) sendDecision(id, decision, scope string) {
 // went out), clears the prompt, and sends the decision verb with scope=once.
 func (r *runScreen) sendFreeformDecision(id, text string) {
 	snap := r.snapshot()
-	r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text, Turn: snap.Turns})
 	r.clearPrompt()
 	r.jumpToTail()
-	r.sendDecision(id, text, "once")
+	if r.sendDecision(id, text, "once") {
+		r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text})
+	}
 }
 
 func (r *runScreen) notice(text string) {
@@ -1602,7 +1604,6 @@ func (r *runScreen) submit() tea.Cmd {
 	}
 
 	snap := r.snapshot()
-	r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text, Turn: snap.Turns})
 	r.clearPrompt()
 	r.chips = nil
 	r.jumpToTail()
@@ -1619,6 +1620,7 @@ func (r *runScreen) submit() tea.Cmd {
 		r.notice(err.Error())
 		return nil
 	}
+	r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text})
 	// Send implies continue: an interrupted/paused run resumes behind the queued
 	// instruction, in that order, so the engine drains it at the next model call.
 	if r.pausedNow() {
@@ -1693,7 +1695,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		if who == "" {
 			who = "lead (broadcast)"
 		}
-		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg, Turn: snap.Turns})
+		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg})
 		r.notice("/btw sent to " + who + " · lands on its next model call")
 		return nil
 	case "steer":
@@ -1717,7 +1719,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			r.notice(err.Error())
 			return nil
 		}
-		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg, Turn: snap.Turns})
+		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg})
 		note := "/steer sent to " + agent + " · lands on its next model call"
 		if interrupt {
 			note = "/steer sent to " + agent + " · preempts its current turn"

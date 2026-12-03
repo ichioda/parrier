@@ -556,13 +556,20 @@ func (s *Supervisor) writeVerb(v controlVerb) error {
 	line = append(line, '\n')
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.started || s.exited || s.stdin == nil {
+	stdin := s.stdin
+	ok := s.started && !s.exited && stdin != nil
+	s.mu.Unlock()
+	if !ok {
 		return ErrChildNotRunning
 	}
-	if _, err := s.stdin.Write(line); err != nil {
+	// A child that stops reading would block this write forever; bound it.
+	_ = stdin.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := stdin.Write(line); err != nil {
 		if errors.Is(err, os.ErrClosed) {
 			return ErrChildNotRunning
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return errors.New("engine is not reading controls")
 		}
 		return fmt.Errorf("control write %s: %w", v.Type, err)
 	}

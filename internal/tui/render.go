@@ -68,16 +68,12 @@ const (
 // not echo instructions back, so the transcript carries them from here — seq is
 // the event sequence number at send time, i.e. where the block belongs.
 //
-// Delivered is the operator's delivery dot. The engine publishes NO drain event
-// (Controller.TakeInstructions is controller state and writes only
-// messages.json, never events.ndjson), so this is a proxy and it is labelled as
-// one: Turn is the model-turn counter at send time, and the dot flips when a
-// later model turn lands. See runScreen.track for the ceiling.
+// Delivered is the delivery dot: the engine's instruction_delivered count for
+// the target covers this echo (see runScreen.track).
 type Echo struct {
 	Seq  uint64
 	At   time.Time
 	Text string
-	Turn int
 	// Agent is the instruction's target: "" = the whole run (global), a name
 	// = that agent's chat. The echo renders inside that agent's filtered view
 	// only, with the target named in the header.
@@ -782,9 +778,9 @@ func echoBlock(th theme, it TimelineItem, contentW int) []Line {
 		head += th.dim.Render(" → ") + th.styleLead.Bold(true).Render(displayName(it.Agent))
 	}
 	if it.Delivered {
-		head += "  " + th.styleLead.Render("●")
+		head += "  " + th.styleLead.Render("● delivered")
 	} else {
-		head += "  " + th.dim.Render("○")
+		head += "  " + th.dim.Render("○ queued")
 	}
 	out := []Line{{
 		Text: head,

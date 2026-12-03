@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1265,5 +1266,84 @@ func TestRunningFooterStrings(t *testing.T) {
 	r.Update(teaKey("esc"))
 	if hint := r.hint(); !strings.HasPrefix(hint, runFooter) {
 		t.Fatalf("interrupted hint = %q, want %q", hint, runFooter)
+	}
+}
+
+func echoRun(t *testing.T, sup *Supervisor) *runScreen {
+	t.Helper()
+	r := runningFixture(t, 120, 30, events.NewRunStarted("run-x", "example.com", "m", "high", 10))
+	r.sup = sup
+	return r
+}
+
+func TestEchoDeliveredOnEvent(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := echoRun(t, sup)
+	for _, m := range []string{"alpha msg", "bravo msg"} {
+		if err := r.submitDraft(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "you  ● delivered") || !strings.Contains(out, "you  ○ queued") {
+		t.Fatalf("want one delivered and one queued:\n%s", out)
+	}
+	if !r.echoes[0].Delivered || r.echoes[1].Delivered {
+		t.Fatalf("delivered flags = %v %v, want oldest only", r.echoes[0].Delivered, r.echoes[1].Delivered)
+	}
+}
+
+func TestEchoIgnoresOtherAgentsDelivery(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := echoRun(t, sup)
+	r.agentFilter = "recon"
+	if err := r.submitDraft("look here"); err != nil {
+		t.Fatal(err)
+	}
+	appendEvent(t, r, 100, &events.Event{Type: "budget_updated", SpentUSD: f64p(0.1)})
+	appendEvent(t, r, 101, events.NewInstructionDelivered("lead", 5))
+	r.render()
+	if r.echoes[0].Delivered {
+		t.Fatal("another agent's delivery flipped the dot")
+	}
+	appendEvent(t, r, 102, events.NewInstructionDelivered("recon", 1))
+	r.render()
+	if !r.echoes[0].Delivered {
+		t.Fatal("recon delivery did not flip the dot")
+	}
+}
+
+func TestFailedSendAddsNoEcho(t *testing.T) {
+	sup := &Supervisor{cfg: RunConfig{RunsDir: t.TempDir(), RunName: "run-x"}, runName: "run-x", done: make(chan ExitResult, 1)}
+	r := echoRun(t, sup)
+	if err := r.submitDraft("hello"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.echoes) != 0 {
+		t.Fatalf("echoes = %d after a failed send", len(r.echoes))
+	}
+	found := false
+	for _, n := range r.notices {
+		if strings.Contains(n.Text, "child not running · instruction not sent") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("notice missing: %+v", r.notices)
+	}
+}
+
+func TestWriteVerbTimesOut(t *testing.T) {
+	sup, _ := pipeSupervisor(t) // nobody reads the read end
+	start := time.Now()
+	err := sup.SendInstruction(strings.Repeat("x", 1<<20))
+	if err == nil || !strings.Contains(err.Error(), "engine is not reading controls") {
+		t.Fatalf("err = %v, want not-reading error", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("write took %v", d)
 	}
 }

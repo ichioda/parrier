@@ -224,6 +224,8 @@ type Snapshot struct {
 	CapUSD       float64
 	CostComplete bool
 	Turns        int // model turns (one budget_updated each)
+	// Delivered is the cumulative instruction_delivered count per agent.
+	Delivered map[string]int
 
 	Finished     bool
 	FinishStatus string
@@ -475,6 +477,14 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		}
 		if ev.CachedInputTokens != nil {
 			a.CachedInputTokens = *ev.CachedInputTokens
+		}
+
+	case "instruction_delivered":
+		if ev.Count != nil {
+			if s.snap.Delivered == nil {
+				s.snap.Delivered = map[string]int{}
+			}
+			s.snap.Delivered[ev.Agent] += *ev.Count
 		}
 
 	case "budget_updated":
@@ -875,6 +885,12 @@ func (s *EventState) Snapshot() Snapshot {
 		out.Partials = make(map[string]Partial, len(c.Partials))
 		for k, v := range c.Partials {
 			out.Partials[k] = v
+		}
+	}
+	if c.Delivered != nil {
+		out.Delivered = make(map[string]int, len(c.Delivered))
+		for k, v := range c.Delivered {
+			out.Delivered[k] = v
 		}
 	}
 	out.Agents = append([]AgentState(nil), c.Agents...)
