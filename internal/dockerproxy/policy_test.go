@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	testImage   = "parrier/parrier-sandbox:0.1.0"
+	testImage   = "ichioda/parrier-sandbox:0.1.0"
 	testNetwork = "parrier-sandbox-egress"
 	testRuns    = "C:/parrier/runs"
 	testTargets = "C:/parrier/targets"

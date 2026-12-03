@@ -27,3 +27,8 @@ src/content/docs/reference/runtime.md
 src/assets/brand/
 public/install
 public/install.ps1
+
+# vercel cli
+.vercel/
+
+.vercel

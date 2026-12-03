@@ -40,7 +40,7 @@ const (
 
 	// RegistryNamespace is the Docker Hub namespace of the published sandbox
 	// image. It is a placeholder: change it here and nowhere else.
-	RegistryNamespace = "parrier"
+	RegistryNamespace = "ichioda"
 	// ImageRepo is the published sandbox image repository.
 	ImageRepo = RegistryNamespace + "/parrier-sandbox"
 	// DefaultImage is the sandbox image used when none is configured.

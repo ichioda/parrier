@@ -156,9 +156,9 @@ try {
 
     if ($IncludeSandbox) {
         Write-Host 'Pulling the stock sandbox image for offline use ...'
-        & docker pull parrier/parrier-sandbox:0.1.0
+        & docker pull ichioda/parrier-sandbox:0.1.0
         Assert-LastExit 'sandbox image pull'
-        $images += 'parrier/parrier-sandbox:0.1.0'
+        $images += 'ichioda/parrier-sandbox:0.1.0'
     }
 
     if ($IncludeSandbox -or $IncludeLab) {

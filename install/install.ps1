@@ -23,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 # images live under; it matches sandbox.RegistryNamespace in the Go source and
 # the pins in install.sh.
 $Version   = if ($env:PARRIER_VERSION)   { $env:PARRIER_VERSION }   else { '0.1.0' }
-$Namespace = if ($env:PARRIER_NAMESPACE) { $env:PARRIER_NAMESPACE } else { 'parrier' }
+$Namespace = if ($env:PARRIER_NAMESPACE) { $env:PARRIER_NAMESPACE } else { 'ichioda' }
 $Registry  = if ($env:PARRIER_REGISTRY) { $env:PARRIER_REGISTRY } else { "docker.io/$Namespace" }
 $HomeDir   = if ($env:PARRIER_HOME) { $env:PARRIER_HOME } else { Join-Path $HOME '.parrier' }
 

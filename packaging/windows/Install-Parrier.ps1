@@ -174,7 +174,7 @@ if ($LASTEXITCODE -ne 0) {
     Fail 'The loaded archive did not contain parrier:local and parrier-docker-proxy:local.'
 }
 
-$sandboxImage = 'parrier/parrier-sandbox:0.1.0'
+$sandboxImage = 'ichioda/parrier-sandbox:0.1.0'
 & docker image inspect $sandboxImage *> $null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Downloading sandbox image $sandboxImage (~6 GB, first install only)..."
