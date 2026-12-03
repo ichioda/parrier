@@ -32,7 +32,6 @@ import (
 
 const (
 	footerLine    = "enter send · / commands · ctrl+r runs · esc interrupt · ? keys"
-	firstRunHint  = "paste a target · /model · enter · ? keys"
 	askTargetLine = "add a target: URL, host, android://pkg, or an app file"
 	askEmptyErr   = "enter a target: URL, host, android://pkg, or an app file"
 
@@ -2548,7 +2547,7 @@ func (m *model) settingsPart() screenPart {
 	if m.budget > 0 {
 		budget = "$" + strconv.FormatFloat(m.budget, 'f', -1, 64) + " cap"
 	}
-	unenforced := m.budget > 0 && !m.capEffective()
+	unenforced := m.budget > 0 && !m.noModel() && !m.capEffective()
 	if unenforced {
 		budgetSt = warn
 	}
@@ -2943,7 +2942,7 @@ func runGlyph(status string, th theme) (string, lipgloss.Style) {
 	case "failed", "error":
 		return "✗", th.styleErr
 	case "paused":
-		return "⏸", th.styleWarn
+		return "❚❚", th.styleWarn
 	case "seized", "stopped":
 		return "■", th.styleWarn
 	case "running", "live":

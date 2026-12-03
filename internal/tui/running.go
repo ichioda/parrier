@@ -26,7 +26,7 @@ import (
 // animation set is empty (see animating).
 //
 // Grammar per region: header = status/model/cost/turns/run plus the budget bar;
-// body = transcript on the left, agent rail (30 cols) on the right when the
+// body = transcript on the left, agent rail (railWidth cols) on the right when the
 // terminal is wide enough; footer = full-width prompt box, chips, key hints.
 // A `↓ N new events` pill appears only while the operator has scrolled away
 // from the tail.
@@ -606,11 +606,11 @@ func (r *runScreen) fireArmed() {
 	r.armed = nil
 	if a.kind == "pause" {
 		if r.sup == nil {
-			r.notice("no supervisor · stop not sent")
+			r.notice("no supervisor · pause not sent")
 		} else if err := r.sup.PauseAgent(a.target); err != nil {
 			r.notice(err.Error())
 		} else {
-			r.notice("stop sent · " + a.target + " pauses at its next gate")
+			r.notice("pause sent · " + a.target + " pauses at its next gate")
 		}
 		return
 	}
@@ -668,11 +668,11 @@ var runCommands = []struct{ name, desc string }{
 	{"pause", "pause the run"},
 	{"resume", "resume a paused run"},
 	{"seize", "stop the run cleanly"},
-	{"findings", "list recorded findings"},
-	{"report", "open the artifacts directory"},
+	{"findings", "count recorded findings"},
+	{"report", "show the artifacts path"},
 	{"new", "start another run · this one keeps running"},
 	{"extend", "continue a finished run · /extend <next step>"},
-	{"btw", "steer one agent · /btw @agent message"},
+	{"btw", "message one agent · /btw @agent text"},
 	{"steer", "steer one agent · /steer [!] <agent> <text>"},
 	{"stop-agent", "cancel one agent's in-flight call · /stop-agent <agent>"},
 	{"extend-worker", "raise one worker's turn/budget cap · /extend-worker <agent> <turns> [budget]"},
@@ -1494,7 +1494,7 @@ func (r *runScreen) togglePause() {
 		r.interruptRequested = false
 		r.notice("resume requested · the engine continues")
 	} else {
-		r.notice("pause requested · in-flight call aborted")
+		r.notice("pause requested · in-flight call cancelled")
 	}
 }
 
@@ -1544,7 +1544,7 @@ func (r *runScreen) requestSeize() {
 		return
 	}
 	r.stopRequested = true
-	r.notice("stop sent · in-flight call aborted")
+	r.notice("stop sent · in-flight call cancelled")
 }
 
 // pendingDecisions is the open approval/request_decision interrupts, in
@@ -1920,7 +1920,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 	case "findings":
 		counts := snap.FindingCounts()
 		if len(counts) == 0 {
-			r.notice("no findings recorded yet")
+			r.notice("no findings yet")
 			return nil
 		}
 		parts := make([]string, 0, len(counts))
@@ -2317,7 +2317,7 @@ func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
 			}
 			fmt.Fprintf(&b, "  %d)%s", i+1, o)
 		}
-		b.WriteString("  · 1-9 answer")
+		b.WriteString("  · 1–9 answer")
 	} else {
 		b.WriteString(who)
 		// The question usually already names the tool and risk: say them once.

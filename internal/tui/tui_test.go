@@ -1422,3 +1422,20 @@ func TestPromptHistory(t *testing.T) {
 		t.Fatal("history walked past the live draft")
 	}
 }
+
+// No model means the cap cannot be enforced, but the fix is to connect a
+// provider: the welcome strip says that once, not "budget not enforced" too.
+func TestWelcomeBudgetWarningNeedsModel(t *testing.T) {
+	m := summaryModel(t, 100)
+	t.Setenv("PARRIER_MODEL", "")
+	m.budget = 10
+	lines := summaryLines(m)
+	for _, l := range lines {
+		if strings.Contains(l, "budget not enforced") {
+			t.Fatalf("no model must not also warn about the budget:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "no model") {
+		t.Fatalf("no model not named:\n%s", strings.Join(lines, "\n"))
+	}
+}

@@ -49,7 +49,7 @@ func TestDynamicTodosAreScopedToSelectedAgent(t *testing.T) {
 	for _, l := range menu {
 		dump = append(dump, stripANSI(l.text))
 	}
-	if !strings.Contains(strings.Join(dump, "\n"), "no plan yet") {
+	if !strings.Contains(strings.Join(dump, "\n"), "nothing to do yet") {
 		t.Fatalf("empty plan is not explicit:\n%s", strings.Join(dump, "\n"))
 	}
 }

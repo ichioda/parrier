@@ -509,7 +509,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 	if len(items) == 0 {
 		empty := map[detailTab]string{
 			detailVulns: "no findings yet",
-			detailTodos: "no plan yet",
+			detailTodos: "nothing to do yet",
 			detailNotes: "no notes yet",
 		}[tab]
 		return append(lines, railLine{text: th.dimItalic.Render("  " + empty), agent: -1, disc: -1})
