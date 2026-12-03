@@ -1827,3 +1827,21 @@ func TestFreeformDecisionEchoTakesNoDeliverySlot(t *testing.T) {
 		t.Fatal("the steer was not marked delivered")
 	}
 }
+
+func TestFreeformDecisionEchoDeliveredOnEngineResolve(t *testing.T) {
+	r, pr := chatFixture(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.ta.SetValue("the admin panel")
+	r.Update(teaKey("enter"))
+	r.render()
+	if r.echoes[0].Delivered {
+		t.Fatal("echo delivered on the console's optimistic resolve")
+	}
+	appendEvent(t, r, 100, events.NewDecisionResolved("op-q", "the admin panel", "once", "operator"))
+	r.render()
+	if !r.echoes[0].Delivered {
+		t.Fatal("engine decision_resolved did not deliver the echo")
+	}
+}

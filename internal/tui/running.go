@@ -478,14 +478,11 @@ func (r *runScreen) track(snap Snapshot, now time.Time) {
 	// Delivery dots follow instruction_delivered: per target, the oldest N
 	// echoes are delivered, N = the engine's cumulative count for that agent.
 	used := map[string]int{}
-	pending := map[string]bool{}
-	for _, p := range r.pendingDecisions() {
-		pending[p.ID] = true
-	}
 	for i := range r.echoes {
 		if id := r.echoes[i].Decision; id != "" {
-			// Answered decisions are delivered once they leave the pending list.
-			r.echoes[i].Delivered = !pending[id]
+			// Delivered only on the engine's own decision_resolved, never the
+			// console's optimistic clear.
+			r.echoes[i].Delivered = r.state != nil && r.state.EngineResolved(id)
 			continue
 		}
 		k := r.echoes[i].Agent

@@ -234,7 +234,7 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 // wantsPreempt reports whether a lead steer asked to preempt the current turn.
 // It is parsed off the raw line because OperatorItem is gob-persisted and the
 // preempt intent is a transport concern, not durable state: a steer that
-// preempts the live turn is simply pushed WithPreempt; once buffered it is an
+// preempts the live turn also calls InterruptFor; once buffered it is an
 // ordinary steer on resume.
 func wantsPreempt(line []byte) bool {
 	var c controlLine

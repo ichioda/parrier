@@ -284,8 +284,11 @@ type EventState struct {
 	// act on). A decision_resolved — from the engine, or ResolveDecision's
 	// optimistic clear on send — removes both. An unknown id removes nothing:
 	// a duplicate resolve, or one for an id this process never saw, is a no-op.
-	pending      map[string]*PendingDecision
-	pendingOrder []string
+	pending map[string]*PendingDecision
+	// engineResolved holds ids the engine itself reported resolved; the
+	// console's optimistic ResolveDecision never writes it.
+	engineResolved map[string]bool
+	pendingOrder   []string
 
 	// partials holds each agent's streamed text (absent = none). streaming marks
 	// agents whose answer has streamed since its last complete message: that
@@ -576,6 +579,10 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		})
 
 	case "decision_resolved":
+		if s.engineResolved == nil {
+			s.engineResolved = map[string]bool{}
+		}
+		s.engineResolved[ev.ID] = true
 		s.removePending(ev.ID)
 		s.pushItem(TimelineItem{
 			Kind: ItemNotice, Seq: env.Seq, At: now,
@@ -813,6 +820,14 @@ func (s *EventState) PendingDecisions() []PendingDecision {
 		}
 	}
 	return out
+}
+
+// EngineResolved reports whether the engine's own decision_resolved event for
+// id has been applied.
+func (s *EventState) EngineResolved(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.engineResolved[id]
 }
 
 // ResolveDecision optimistically clears a pending decision the operator just

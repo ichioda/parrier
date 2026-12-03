@@ -275,3 +275,19 @@ func TestReinvokedWorkerSeesSteerOnce(t *testing.T) {
 		t.Fatalf("steer appears %d times, want 1: %s", n, dumpMessages(last))
 	}
 }
+
+// An interrupted run resumes from the inner agent's checkpoint, which never
+// held gate-injected text: the gate must keep carrying the delivered steer.
+func TestInterruptedWorkerKeepsCarriedSteer(t *testing.T) {
+	state := &workerState{}
+	fake := &fakeModel{replies: []*schema.Message{
+		schema.AssistantMessage("", []schema.ToolCall{{ID: "c1", Type: "function",
+			Function: schema.FunctionCall{Name: "halt", Arguments: `{}`}}}),
+	}}
+	w := singleTurnWorker(t, "recon", "recon", fake, state, []tool.InvokableTool{haltTool{}})
+	w.Inbox().Push("focus on the payment flow")
+	drainWorker(w, &adk.AgentInput{Messages: []*schema.Message{schema.UserMessage("go")}})
+	if len(w.gate.carried) != 1 {
+		t.Fatalf("carried = %d after an interrupt, want 1", len(w.gate.carried))
+	}
+}

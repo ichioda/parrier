@@ -161,8 +161,12 @@ func (w *WorkerAgent) drive(start func() *adk.AsyncIterator[*adk.AgentEvent]) *a
 		w.history = settled
 		w.mu.Unlock()
 		// settled already contains every delivered steer; replaying carried
-		// on the next invocation would show each one twice.
-		w.gate.carried = nil
+		// on the next invocation would show each one twice. After an interrupt
+		// Resume restores the inner checkpoint, which never held the steer, so
+		// the gate keeps carrying it.
+		if !interrupted {
+			w.gate.carried = nil
+		}
 
 		// A finished worker posts its structured completion as the LAST event so
 		// NewAgentTool's text extraction returns the JSON. Never do this after an
