@@ -796,6 +796,17 @@ func tailPass(path string, prev os.FileInfo, offset int64, apply func(json.RawMe
 	if st.Size() < offset {
 		offset = 0 // truncated in place
 	}
+	// Every offset ends just past a newline. If that byte is not one, the file
+	// was rewritten under the same identity (truncate-and-write, or Linux
+	// reusing a deleted file's inode) and the old offset points mid-line.
+	// ponytail: a rewrite that happens to have '\n' at offset-1 still slips
+	// through; fingerprint the file head if that ever matters.
+	if offset > 0 && offset <= st.Size() {
+		var b [1]byte
+		if _, err := f.ReadAt(b[:], offset-1); err == nil && b[0] != '\n' {
+			offset = 0
+		}
+	}
 	if st.Size() <= offset {
 		return prev, offset
 	}
