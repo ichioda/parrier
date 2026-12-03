@@ -15,7 +15,6 @@ None. The chat control spec is done (see Decisions).
 
 ## Known issues
 
-- `govulncheck` has not been run yet. CI runs it; fix or record what it finds.
 - Under Go 1.27, `bytedance/sonic` (via eino) prints a warning and falls back
   to `encoding/json`. Harmless; it goes away when sonic supports 1.27.
 - No linter beyond `go vet`. golangci-lint is deferred until it supports the
@@ -29,6 +28,9 @@ None. The chat control spec is done (see Decisions).
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-03: `go.mod` pins `toolchain go1.27.4`: CI runs `GOTOOLCHAIN=local`
+  with the version setup-go reads from `go.mod`, and Go 1.27.0's standard library
+  carried 13 of the 16 govulncheck findings (the other 3 were module bumps).
 - 2026-12-03: One install URL for every OS. The site publishes `/install.sh` and
   `/install.ps1`; `vercel.json` rewrites `/install` to the PowerShell script when
   the User-Agent says PowerShell, else to the shell script. `/install` must never
