@@ -399,6 +399,12 @@ func buildBlocks(view []TimelineItem, snap Snapshot) []chatBlock {
 		}
 		switch it.Kind {
 		case ItemMessage, ItemFinding, ItemThought:
+			// The answer that follows its own thought is the same turn.
+			if it.Kind == ItemMessage && !it.Echo && cur != nil && !cur.op && cur.agent == it.Agent &&
+				cur.items[len(cur.items)-1].Kind == ItemThought {
+				cur.items = append(cur.items, it)
+				continue
+			}
 			flush()
 			cur = &chatBlock{agent: it.Agent, kind: kind, op: it.Echo, items: []TimelineItem{it}}
 		case ItemTool:
@@ -488,9 +494,8 @@ func renderTranscript(snap Snapshot, th theme, opt renderOpts) []Line {
 			if len(out) > 0 {
 				out = append(out, Line{Text: ""})
 			}
-			elapsed := " " + clock(d)
 			out = append(out, Line{
-				Text: th.dimItalic.Render(spin + " thinking…" + elapsed),
+				Text: activityRow(th, agentKindOf(snap, opt.ViewAgent), opt.ViewAgent, d),
 				Lane: LaneActivity, Agent: opt.ViewAgent,
 			})
 		}
@@ -860,7 +865,11 @@ func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]Comple
 		case opt.Compact:
 			text += th.dim.Render(" …")
 		case elapsed != "":
-			text += th.dim.Render(" … " + elapsed)
+			if strings.HasSuffix(ansi.Strip(text), "…") {
+				text += th.dim.Render(" " + elapsed) // the cut object is the ellipsis
+			} else {
+				text += th.dim.Render(" … " + elapsed)
+			}
 		default:
 			text += th.dim.Render(" …")
 		}
@@ -1028,6 +1037,8 @@ func highlightJSONKeys(th theme, line string) string {
 	})
 }
 
+const findingKeyPrefix = "finding:"
+
 // findingCard is one finding row: a severity-colored border cell, the badge and
 // the title in text. No fill, no reverse video — the spec's law leaves color in
 // foreground, borders and glyphs only.
@@ -1050,7 +1061,11 @@ func findingCard(th theme, it TimelineItem, kind AgentKind, contentW int, flash 
 			body += th.dim.Render("  " + displayName(it.Agent))
 		}
 	}
-	return []Line{{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}}
+	row := Line{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}
+	if it.FindingID != "" {
+		row.Key = findingKeyPrefix + it.FindingID // enter or a click opens its detail
+	}
+	return []Line{row}
 }
 
 // severityStyle maps a finding severity onto its badge color.
@@ -1210,6 +1225,11 @@ func renderBudgetBar(th theme, shown, capUSD float64) string {
 	return bar + th.dim.Render(fmt.Sprintf(" %d%%", int(frac*100+0.5))) // cells+4 wide
 }
 
+// activityRow is the one activity format everywhere: `◷ recon thinking 12s`.
+func activityRow(th theme, kind AgentKind, agent string, d time.Duration) string {
+	return th.dim.Render(fmt.Sprintf("%s %s thinking %s", kindGlyph(kind), displayName(agent), clock(d)))
+}
+
 // agentThinking is the scoped activity line for an open agent chat: that
 // agent's thinking time, or empty when it is not thinking.
 func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string {
@@ -1218,7 +1238,7 @@ func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string 
 			continue
 		}
 		if d, ok := snap.Thinking(agent, now); ok {
-			return th.dim.Render(fmt.Sprintf("%s %s thinking %s…", kindGlyph(a.Kind), displayName(agent), clock(d)))
+			return activityRow(th, a.Kind, agent, d)
 		}
 	}
 	return ""
@@ -1566,8 +1586,7 @@ func thinkingStatus(snap Snapshot, th theme, now time.Time) string {
 			continue
 		}
 		if d, ok := snap.Thinking(a.Name, now); ok {
-			parts = append(parts, th.dim.Render(fmt.Sprintf("%s %s %s",
-				kindGlyph(a.Kind), displayName(a.Name), clock(d))))
+			parts = append(parts, activityRow(th, a.Kind, a.Name, d))
 		}
 	}
 	if len(parts) == 0 {

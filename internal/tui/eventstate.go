@@ -177,7 +177,8 @@ type TimelineItem struct {
 	Tool      string
 	CallID    string
 	Severity  string
-	Settled   bool // orphan tool result: no tool_call row to merge into
+	FindingID string // finding rows: the durable id the detail modal opens
+	Settled   bool   // orphan tool result: no tool_call row to merge into
 	OK        bool
 	Summary   string
 	Duration  time.Duration
@@ -551,7 +552,7 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		}
 		s.pushItem(TimelineItem{
 			Kind: ItemFinding, Seq: env.Seq, At: now, Agent: ev.AgentName,
-			Text: f.Title, Severity: f.Severity,
+			Text: f.Title, Severity: f.Severity, FindingID: f.ID,
 		})
 
 	case "decision_requested":

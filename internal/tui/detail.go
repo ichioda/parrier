@@ -570,4 +570,19 @@ func (r *runScreen) openDetail() {
 	r.detail.notice = ""
 }
 
+// openFinding opens the findings-tab card for one finding id.
+func (r *runScreen) openFinding(id string) {
+	for _, f := range r.snapshot().Findings {
+		if f.ID == id {
+			it := findingDetail(f)
+			r.detail.open = true
+			r.detail.title = tabLabel(detailVulns) + " · " + it.Title
+			r.detail.body = it.Body
+			r.detail.scroll = 0
+			r.detail.notice = ""
+			return
+		}
+	}
+}
+
 func (d *detailModal) scrollBy(n int) { d.scroll += n }

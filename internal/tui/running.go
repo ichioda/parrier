@@ -1471,6 +1471,10 @@ func (r *runScreen) toggleExpand() {
 	if key == "" {
 		return // nothing to expand: a silent no-op, not a feedback line
 	}
+	if id, ok := strings.CutPrefix(key, findingKeyPrefix); ok {
+		r.openFinding(id)
+		return
+	}
 	r.expanded[key] = !r.expanded[key]
 }
 
@@ -2315,9 +2319,13 @@ func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
 		}
 		b.WriteString("  · 1-9 answer")
 	} else {
-		b.WriteString(who + "/" + d.Tool)
-		if d.Risk != "" {
-			b.WriteString(" (" + d.Risk + ")")
+		b.WriteString(who)
+		// The question usually already names the tool and risk: say them once.
+		if !strings.Contains(d.Text, d.Tool) {
+			b.WriteString("/" + d.Tool)
+			if d.Risk != "" {
+				b.WriteString(" (" + d.Risk + ")")
+			}
 		}
 		b.WriteString(": " + d.Text + "  · y approve · n deny")
 	}

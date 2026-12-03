@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -706,7 +707,7 @@ func TestTranscriptThinkingTailUsesClock(t *testing.T) {
 		t.Fatalf("Thinking = %v,%v", d, ok)
 	}
 	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
-	if !strings.Contains(dump, "thinking… 2m") || strings.Contains(dump, "125s") {
+	if !strings.Contains(dump, "thinking 2m") || strings.Contains(dump, "125s") {
 		t.Fatalf("tail not on clock():\n%s", dump)
 	}
 }
@@ -724,5 +725,67 @@ func TestCardTotalsViaApply(t *testing.T) {
 		if !strings.Contains(c, want) {
 			t.Fatalf("missing %q:\n%s", want, c)
 		}
+	}
+}
+
+// A running tool row is verb, one space, the argument cut with a single …, then
+// the clock: no padding gap, no second ellipsis after the cut.
+func TestToolRowSpacing(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewToolCall("lead", "exec_command", map[string]any{"command": "curl -s https://example.com/" + strings.Repeat("a", 300)}),
+	)
+	now := time.Now().Add(12 * time.Second)
+	_, lines := renderStr(t, st.Snapshot(), renderOpts{Now: now})
+	for _, l := range lines {
+		if l.Lane != LaneTool {
+			continue
+		}
+		row := strings.TrimRight(ansi.Strip(l.Text), " ")
+		if strings.Contains(strings.TrimLeft(row, " "), "  ") || strings.Count(row, "…") != 1 || !regexp.MustCompile(`… \d+(\.\d)?s$`).MatchString(row) {
+			t.Fatalf("tool row not on one grammar: %q", row)
+		}
+		return
+	}
+	t.Fatal("no tool row rendered")
+}
+
+// A thought and the answer after it are one turn: one speaker header.
+func TestThoughtAndAnswerOneHeader(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentThought("lead", "weighing the options"),
+		events.NewAgentMessage("lead", "going with recon"),
+	)
+	dump, _ := renderStr(t, st.Snapshot(), renderOpts{Now: time.Now()})
+	if n := strings.Count(dump, "lead · orchestrator"); n != 1 {
+		t.Fatalf("header appears %d times:\n%s", n, dump)
+	}
+}
+
+// Every activity row is `◷ <agent> thinking <clock>`: one row in a worker chat.
+func TestActivityRowSingleFormat(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "worker", "m"),
+		events.NewAgentMessage("recon", "starting"),
+	)
+	snap := st.Snapshot()
+	now := time.Now().Add(12 * time.Second)
+	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
+	if n := strings.Count(dump, "thinking"); n != 1 || !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s\b`).MatchString(dump) {
+		t.Fatalf("want one `◷ recon thinking 12s` row:\n%s", dump)
+	}
+	if got := ansi.Strip(agentThinking(snap, newTheme(true), "recon", now)); !regexp.MustCompile(`^◷ recon thinking 1\d(\.\d)?s$`).MatchString(got) {
+		t.Fatalf("agent line = %q", got)
+	}
+	if got := ansi.Strip(thinkingStatus(snap, newTheme(true), now)); !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s`).MatchString(got) {
+		t.Fatalf("status line = %q", got)
 	}
 }

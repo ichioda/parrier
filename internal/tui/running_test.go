@@ -490,7 +490,7 @@ func TestDecisionBannerRendersAndKeysSend(t *testing.T) {
 	r.state.Apply(approval)
 
 	out := stripANSI(r.render())
-	for _, want := range []string{"lead/exec_command", "medium", "y approve", "n deny"} {
+	for _, want := range []string{"lead:", "exec_command", "medium", "y approve", "n deny"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("banner missing %q:\n%s", want, out)
 		}
@@ -1662,4 +1662,46 @@ func TestFinishedRunDropsPendingDecision(t *testing.T) {
 		t.Fatal("y armed an approval on a finished run")
 	}
 	noVerb(t, bufio.NewReader(pr))
+}
+
+// The banner says the tool and the risk once even when the question already does.
+func TestDecisionBannerNoRepeat(t *testing.T) {
+	d := PendingDecision{ID: "op-1", Agent: "lead", Tool: "exec_command", Risk: "high",
+		Text: "approval required: exec_command (high)"}
+	got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200))
+	if strings.Count(got, "exec_command") != 1 || strings.Count(got, "high") != 1 {
+		t.Fatalf("banner repeats itself: %q", got)
+	}
+}
+
+// Enter on a finding row (and a click on it) opens that finding's detail modal.
+func TestFindingRowOpensDetail(t *testing.T) {
+	evs := append(liveEvents(), events.NewFinding(events.FindingRecorded{
+		ID: "F-1", Title: "Reflected XSS", Severity: "high", AgentName: "lead", Description: "payload echoed"}))
+	find := func(r *runScreen) (int, hitRect) {
+		r.skipReveal()
+		r.render()
+		for _, h := range r.hits.rects {
+			i, ok := hitIndex(h.id, hitTxLine)
+			if ok && i < len(r.lineKeys) && strings.HasPrefix(r.lineKeys[i], "finding:") {
+				return i, h
+			}
+		}
+		t.Fatal("no finding row carries a key")
+		return 0, hitRect{}
+	}
+	keyed := runningFixture(t, 120, 30, evs...)
+	idx, _ := find(keyed)
+	keyed.Update(teaKey("tab"))
+	keyed.focusLine = idx
+	keyed.Update(teaKey("enter"))
+	if !keyed.detail.open || !strings.Contains(keyed.detail.body, "F-1") {
+		t.Fatalf("enter did not open the finding: %+v", keyed.detail)
+	}
+	clicked := runningFixture(t, 120, 30, evs...)
+	_, rect := find(clicked)
+	clicked.Update(clickAt(rect.x+1, rect.y))
+	if !clicked.detail.open || !strings.Contains(clicked.detail.body, "F-1") {
+		t.Fatalf("click did not open the finding: %+v", clicked.detail)
+	}
 }
