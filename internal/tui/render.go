@@ -1519,7 +1519,7 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 	last := "e extends this run with what it found · say what to check next"
 	if opt.Replay != "" {
 		// Read-only: "new" is a fresh engagement, and there is nothing to attach.
-		keys = "[n] welcome · [q] quit · [v] artifacts"
+		keys = "[n] home · [v] artifacts · [q] quit"
 		last = "read-only replay · this screen cannot steer, pause, or seize"
 	}
 	out = append(out,

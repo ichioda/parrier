@@ -1609,3 +1609,39 @@ func TestBtwLeadSwitchesToLeadChat(t *testing.T) {
 		t.Fatalf("agentFilter = %q", r.agentFilter)
 	}
 }
+
+// A finished run advertises only what works, and ctrl+s does nothing.
+func TestFinishedFooterAndPlaceholder(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 120, 30, liveEvents()...)
+	r.sup = sup
+	appendEvent(t, r, 6, events.NewRunFinished(events.FinishCompleted, "objective_met", 1000, nil))
+	out := stripANSI(r.render())
+	want := "e extend · n new run · v artifacts · q quit · ? keys"
+	if !strings.Contains(out, want) || r.hint() != want {
+		t.Fatalf("footer missing %q:\n%s", want, out)
+	}
+	if r.ta.Placeholder != "run finished · e extends it with a next step" {
+		t.Fatalf("placeholder = %q", r.ta.Placeholder)
+	}
+	r.Update(teaKey("ctrl+s"))
+	if r.confirmSeize || r.armed != nil {
+		t.Fatal("ctrl+s armed something on a finished run")
+	}
+	noVerb(t, bufio.NewReader(pr))
+}
+
+// Replay's card lists only the keys replay honors, in the live order, and the
+// rail does not advertise `o open`.
+func TestReplayCardKeyOrder(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp")
+	dir := replayDir(t, "completed", finishedEvents(t)...)
+	r := newReplayScreen(dir, newTheme(true), 140, 32)
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "[n] home · [v] artifacts · [q] quit") {
+		t.Fatalf("card key row missing:\n%s", out)
+	}
+	if strings.Contains(out, "o open") {
+		t.Fatalf("replay advertises o open:\n%s", out)
+	}
+}

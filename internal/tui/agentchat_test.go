@@ -1,8 +1,7 @@
 package tui
 
 import (
-	"os"
-	"path/filepath"
+	"bufio"
 	"strings"
 	"time"
 
@@ -84,47 +83,51 @@ func agentNames(snap Snapshot) []string {
 	return out
 }
 
-// Esc in a worker's chat stops THAT agent: a scoped pause verb lands on the
-// child's stdin, the view returns to the lead, and the run itself is not
-// interrupted. A second esc (now in the lead) is the run interrupt.
-func TestEscInAgentChatStopsThatAgent(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(fakeChildEnv, dir)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := RunConfig{
-		Target: "https://esc.example", RunName: "esc-run",
-		Model: "fake/model", RunsDir: t.TempDir(), BinPath: exe, ScanMode: "deep",
-	}
-	sup := NewSupervisor(cfg)
-	if err := sup.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	defer func() { _ = sup.Seize() }()
-	r := newRunScreen(cfg, sup, newTheme(true))
-	for _, line := range script(t, "esc-run",
-		events.NewAgentStarted("lead", "lead", "fake/model"),
-		events.NewAgentStarted("recon", "recon", "fake/model"),
-	) {
-		r.state.Apply(line)
-	}
+// Esc in a worker's chat only returns to the lead: no verb is written.
+func TestEscInAgentChatOnlyReturns(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 120, 30,
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "recon", "m"))
+	r.sup = sup
+	r.poll(true)
 	r.agentFilter = "recon"
-	r.Update(keyPress(tea.KeyEscape))
+	r.Update(teaKey("esc"))
 	if r.agentFilter != "" {
 		t.Fatal("esc did not return to the lead chat")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		data, _ := os.ReadFile(filepath.Join(dir, "verbs.ndjson"))
-		if strings.Contains(string(data), `{"type":"pause","agent":"recon"}`) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("scoped pause verb never reached the child: %s", data)
-		}
-		time.Sleep(50 * time.Millisecond)
+	noVerb(t, bufio.NewReader(pr))
+}
+
+// The chat footer and placeholder name the agent; x pauses the open chat's agent.
+func TestAgentChatFooterAndPlaceholder(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 140, 40,
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "recon", "m"))
+	r.sup = sup
+	r.poll(true)
+	r.acDismissed = "/btw @recon"
+	r.ta.SetValue("/btw @recon")
+	r.Update(teaKey("enter"))
+	if r.agentFilter != "recon" {
+		t.Fatalf("agentFilter = %q", r.agentFilter)
+	}
+	out := stripANSI(r.render())
+	if r.ta.Placeholder != "message recon…" {
+		t.Fatalf("placeholder = %q", r.ta.Placeholder)
+	}
+	want := "enter sends to recon · x pause agent · esc back to lead · ? keys"
+	if r.hint() != want || !strings.Contains(out, want) {
+		t.Fatalf("hint = %q\n%s", r.hint(), out)
+	}
+	r.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if r.armed == nil || r.armed.target != "recon" {
+		t.Fatalf("x armed %+v, want pause recon", r.armed)
+	}
+	r.Update(teaKey("enter"))
+	if v := readVerb(t, bufio.NewReader(pr)); !strings.Contains(v, `"agent":"recon"`) {
+		t.Fatalf("verb = %q", v)
 	}
 }
 

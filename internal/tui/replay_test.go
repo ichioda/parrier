@@ -199,7 +199,7 @@ func TestReplayFinishedCardFields(t *testing.T) {
 		"turns     1",
 		"1 critical",
 		dir,
-		"[n] welcome · [q] quit · [v] artifacts",
+		"[n] home · [v] artifacts · [q] quit",
 		"read-only replay",
 	} {
 		if !strings.Contains(out, want) {

@@ -49,7 +49,10 @@ const (
 	// runFooter is the whole advertised surface of a live run. Everything else
 	// (ctrl+p pause, ctrl+a rail, the replay and finished-card keys) lives in the
 	// `?` keymap, so the footer never grows past these five.
-	runFooter = "enter send · esc interrupt · ctrl+s stop · ctrl+w new run · ? keys"
+	finishedFooter      = "e extend · n new run · v artifacts · q quit · ? keys"
+	finishedPlaceholder = "run finished · e extends it with a next step"
+	runPlaceholder      = "steer the run · enter sends an instruction…"
+	runFooter           = "enter send · esc interrupt · ctrl+s stop · ctrl+w new run · ? keys"
 )
 
 // tickMsg is the one animation clock. Every frame is re-scheduled only while
@@ -236,7 +239,7 @@ type runScreen struct {
 // newRunScreen builds the running screen for one spawn. Nothing is spawned
 // here: the supervisor already started the child.
 func newRunScreen(cfg RunConfig, sup *Supervisor, th theme) *runScreen {
-	ta := newPromptBox("steer the run · enter sends an instruction…", th.ta)
+	ta := newPromptBox(runPlaceholder, th.ta)
 
 	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(10))
 	// No soft wrap: the transcript is pre-wrapped to width (clampLines is the
@@ -796,7 +799,7 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		}
 	}
 	handled := true
-	defer func() { logKeyEvent("running", msg, handled) }()
+	defer func() { logKeyEvent("running", msg, handled); r.syncPlaceholder() }()
 	key := msg.Keystroke()
 	r.skipReveal()
 
@@ -978,6 +981,9 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		r.togglePause()
 		return nil
 	case "ctrl+s":
+		if r.snapshot().Finished {
+			return nil
+		}
 		r.confirmSeize = true
 		return nil
 	case "n", "q", "v", "e":
@@ -1023,26 +1029,15 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		r.applyFocus()
 		return nil
 	case "esc":
-		// Esc stops THE CHAT it is pressed in: with a worker's conversation
-		// open it pauses that ONE agent (same scoped verb as `x` on the rail)
-		// and returns to the lead chat; a second esc — now in the lead —
-		// interrupts the run.
+		// Esc in a worker's chat only returns to the lead chat; it sends no
+		// verb (x pauses the agent, a second esc in the lead interrupts).
 		if r.agentFilter != "" {
-			name := r.agentFilter
 			r.agentFilter = ""
 			r.finishReveal()
 			r.lastPoll = time.Time{}
 			r.poll(true)
 			r.jumpToTail()
-			if r.sup != nil {
-				if err := r.sup.PauseAgent(name); err != nil {
-					r.notice("lead chat · stop failed: " + err.Error())
-				} else {
-					r.notice("stop sent to " + name + " · pauses at its next gate · lead chat")
-				}
-			} else {
-				r.notice("lead chat")
-			}
+			r.notice("lead chat")
 			return nil
 		}
 		if r.snapshot().Finished || r.exited != nil {
@@ -1792,6 +1787,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		if msg == "" {
 			// Bare agent name = chat switch, not an empty instruction.
 			r.agentFilter = agent
+			r.selectRail(agent)
 			r.jumpToTail()
 			who := agent
 			if agent == "lead" {
@@ -2043,6 +2039,7 @@ func (r *runScreen) render() string {
 	r.poll(false)
 	snap := r.snapshot()
 	r.frameSnap = snap
+	r.syncPlaceholder()
 	// The keymap overlay replaces the frame entirely: it is a panel over the
 	// screen, not a region inside it.
 	if r.km.open {
@@ -2119,7 +2116,14 @@ func (r *runScreen) render() string {
 	// The context menu lives in the rail's empty space: vulns, this agent's
 	// to-do and shared notes. Ids are recorded on the rows actually placed.
 	rail = append(rail, railLine{agent: -1, disc: -1})
-	rail = append(rail, renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th)...)
+	menu := renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th)
+	if r.replay {
+		// Replay swallows o: do not advertise it.
+		for i := range menu {
+			menu[i].text = strings.Replace(menu[i].text, " · o open", "", 1)
+		}
+	}
+	rail = append(rail, menu...)
 	for len(rail) < bodyH {
 		rail = append(rail, railLine{agent: -1, disc: -1})
 	}
@@ -2330,6 +2334,30 @@ func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
 	return th.styleLead.Render(truncate(b.String(), w))
 }
 
+// selectRail points the rail selection at the named agent, so x acts on the
+// chat that is open.
+func (r *runScreen) selectRail(name string) {
+	for i, a := range r.snapshot().Agents {
+		if a.Name == name {
+			r.railSel = i
+			return
+		}
+	}
+}
+
+// syncPlaceholder keeps the box's placeholder honest for the view in front.
+func (r *runScreen) syncPlaceholder() {
+	switch {
+	case r.replay:
+	case r.snapshot().Finished:
+		r.ta.Placeholder = finishedPlaceholder
+	case r.agentFilter != "":
+		r.ta.Placeholder = "message " + r.agentFilter + "…"
+	default:
+		r.ta.Placeholder = runPlaceholder
+	}
+}
+
 func (r *runScreen) hint() string {
 	if r.armed != nil {
 		return r.armed.label + " · enter confirms"
@@ -2337,10 +2365,13 @@ func (r *runScreen) hint() string {
 	if r.confirmSeize {
 		return "stop the run? the in-flight call is cancelled · y / n"
 	}
+	if r.snapshot().Finished {
+		return finishedFooter
+	}
 	// Contextual footer: an open agent chat advertises the steering chord and
 	// the scoped stop; the lead's chat keeps the run-level reference.
 	if r.agentFilter != "" {
-		return "/btw @agent msg · x stop agent · esc lead · ? keys"
+		return "enter sends to " + r.agentFilter + " · x pause agent · esc back to lead · ? keys"
 	}
 	return runFooter // /btw lives in the keymap and the autocomplete
 }
