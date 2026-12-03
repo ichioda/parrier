@@ -605,6 +605,8 @@ func (s *EventState) Apply(raw json.RawMessage) {
 
 	case "run_finished":
 		s.snap.Finished = true
+		// A decision still open at the end is moot: nothing will answer it.
+		s.pending, s.pendingOrder = map[string]*PendingDecision{}, nil
 		s.clearAllPartials()
 		s.snap.FinishStatus = ev.Status
 		s.snap.FinishReason = ev.Reason

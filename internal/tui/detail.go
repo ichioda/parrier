@@ -461,7 +461,7 @@ func detailRow(tab detailTab, it detailItem, selected bool, th theme) string {
 // Every line is inert rail chrome: agent/disc stay -1 so no menu row can
 // masquerade as a clickable agent row — the old zero-value bug painted
 // lead-row rects over the tabs, so clicking a tab opened the lead's chat.
-func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme) []railLine {
+func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme, replay bool) []railLine {
 	var bar, rule strings.Builder
 	var segs []hitSeg
 	var items []detailItem
@@ -528,7 +528,10 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 		})
 	}
 	hint := "[ ] tabs · o open"
-	if focused {
+	if replay {
+		// Replay swallows every one of those keys; the arrows still move.
+		hint = "↑↓ move"
+	} else if focused {
 		hint = "↑↓ move · enter open · esc back"
 	}
 	if more := len(items) - end; more > 0 {

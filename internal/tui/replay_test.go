@@ -601,3 +601,18 @@ func TestReplayFooterStrings(t *testing.T) {
 		t.Fatalf("live-tail footer = %q", got)
 	}
 }
+
+func TestReplayRailAdvertisesNoSwallowedKeys(t *testing.T) {
+	dir := replayDir(t, "completed", finishedEvents(t)...)
+	r := newReplayScreen(dir, newTheme(true), 140, 32)
+	r.detailTab = detailVulns // has an item, so the hint row renders
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "IDOR") {
+		t.Fatalf("fixture has no item:\n%s", out)
+	}
+	for _, bad := range []string{"[ ] tabs", "o open"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("replay advertises %q:\n%s", bad, out)
+		}
+	}
+}

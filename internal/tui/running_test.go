@@ -1645,3 +1645,21 @@ func TestReplayCardKeyOrder(t *testing.T) {
 		t.Fatalf("replay advertises o open:\n%s", out)
 	}
 }
+
+// A decision left open when the run finishes is moot: no banner, and y types.
+func TestFinishedRunDropsPendingDecision(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	r := runningFixture(t, 120, 30, liveEvents()...)
+	r.sup = sup
+	appendEvent(t, r, 6, &events.Event{Type: "decision_requested", ID: "op-1", Agent: "lead",
+		Tool: "exec_command", Question: "approval required", Risk: "medium"})
+	appendEvent(t, r, 7, events.NewRunFinished(events.FinishCompleted, "objective_met", 1000, nil))
+	if out := stripANSI(r.render()); strings.Contains(out, "y approve") {
+		t.Fatalf("banner survives run_finished:\n%s", out)
+	}
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if r.armed != nil {
+		t.Fatal("y armed an approval on a finished run")
+	}
+	noVerb(t, bufio.NewReader(pr))
+}

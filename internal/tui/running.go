@@ -2116,14 +2116,7 @@ func (r *runScreen) render() string {
 	// The context menu lives in the rail's empty space: vulns, this agent's
 	// to-do and shared notes. Ids are recorded on the rows actually placed.
 	rail = append(rail, railLine{agent: -1, disc: -1})
-	menu := renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th)
-	if r.replay {
-		// Replay swallows o: do not advertise it.
-		for i := range menu {
-			menu[i].text = strings.Replace(menu[i].text, " · o open", "", 1)
-		}
-	}
-	rail = append(rail, menu...)
+	rail = append(rail, renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th, r.replay)...)
 	for len(rail) < bodyH {
 		rail = append(rail, railLine{agent: -1, disc: -1})
 	}
