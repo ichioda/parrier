@@ -10,15 +10,18 @@ everything below and save it between sessions; see [Console](/guides/console/) a
 [Models and providers](/start/models/).
 
 These variables are for headless runs, scripts and CI. The `parrier` launcher passes
-every `PARRIER_*` variable you set (plus `LLM_API_KEY`, `LLM_API_BASE` and
-`OPENAI_API_KEY`) into the engine's container. Environment variables win over the
+the `PARRIER_*` variables you set (plus `LLM_API_KEY`, `LLM_API_BASE` and
+`OPENAI_API_KEY`) into the engine's container. It leaves out the ones that name host
+folders or the install itself: `PARRIER_HOME`, `PARRIER_HOST_*`, `PARRIER_RUNS_DIR`,
+`PARRIER_PROVIDERS_PATH` and `PARRIER_SANDBOX_NETWORK`. Environment variables win over the
 config file.
 
 ## Config file
 
 Inside the container, Parrier also reads `~/.parrier/config.json` from its data volume.
-It holds the same variables under `env`. To use your own file, put it in
-`~/.parrier/targets/` and point `PARRIER_CONFIG` at `/targets/<file>`:
+It holds most engine variables under `env`. Scope, approval and Android variables are
+read from the environment only. To use your own file, put it in
+`~/.parrier/targets/` and point `PARRIER_CONFIG` at `/targets/<file>` (on Linux the file must be readable by uid 1000):
 
 ```json title="~/.parrier/config.json"
 {
@@ -45,40 +48,46 @@ console.
 | `PARRIER_MODEL` | Model id, for example `deepseek/deepseek-chat` |
 | `PARRIER_API_KEY` | Provider key. `LLM_API_KEY` and `OPENAI_API_KEY` also work. |
 | `PARRIER_API_BASE` | Base URL of an OpenAI-compatible endpoint |
-| `PARRIER_PROTOCOL` | Wire protocol, when the base URL does not imply it |
+| `PARRIER_PROTOCOL` | `openai` or `anthropic`, when the base URL does not imply it |
 | `PARRIER_WORKER_MODEL` | A separate model for workers |
-| `PARRIER_ROLE_MODELS` | Per-role models |
+| `PARRIER_WORKER_API_KEY`, `PARRIER_WORKER_API_BASE` | Key and base URL for the worker model, when they differ |
+| `PARRIER_ROLE_MODELS` | Per-role models as JSON, for example `{"recon":{"model":"...","api_key":"...","base_url":"..."}}`. Roles: `recon`, `exploit`, `validate`, `report`, `cleanup`, `reviewer`. The lead uses `PARRIER_MODEL`. |
 | `PARRIER_REASONING_EFFORT` | `auto`, `none`, `low`, `medium`, `high` or `max` |
-| `PARRIER_LLM_TIMEOUT` | Timeout for one model call |
-| `PARRIER_LLM_EXTRA_HEADERS` | Extra headers sent to the provider |
+| `PARRIER_LLM_TIMEOUT` | Timeout for one model call, as a duration. Default `300s`. |
+| `PARRIER_LLM_EXTRA_HEADERS` | Extra headers sent to the provider, as a JSON object |
 
 ## Budget and limits
 
 | Variable | Meaning |
 | --- | --- |
-| `PARRIER_MAX_BUDGET` | Spend cap in USD. Needs model prices to be enforced. |
-| `PARRIER_PRICE_INPUT_PER_MTOK` | Input price per million tokens, for models Parrier has no price for |
+| `PARRIER_MAX_BUDGET` | Spend cap in USD. Default: the scan mode's preset, 5, 35 or 120. `0` also means the preset; only `--max-budget 0` turns the cap off. |
+| `PARRIER_PRICE_INPUT_PER_MTOK` | Input price per million tokens, for every model |
 | `PARRIER_PRICE_CACHED_INPUT_PER_MTOK` | Cached input price per million tokens |
 | `PARRIER_PRICE_OUTPUT_PER_MTOK` | Output price per million tokens |
-| `PARRIER_MAX_TURNS` | Lead turn limit |
-| `PARRIER_MAX_TOTAL_AGENTS` | Workers per run |
-| `PARRIER_MAX_CONCURRENT_AGENTS` | Workers running at once |
-| `PARRIER_MAX_CHILD_TURNS` | Turn limit for one worker |
+| `PARRIER_PRICING` | Per-model prices as JSON: `{"<model>":{...},"default":{...}}` |
+| `PARRIER_MAX_TURNS` | Lead turn limit. Default by scan mode: 50, 300 or 1000. |
+| `PARRIER_MAX_TOTAL_AGENTS` | Workers per run. Default 10. |
+| `PARRIER_MAX_CONCURRENT_AGENTS` | Workers running at once. Default 4. |
+| `PARRIER_MAX_CHILD_TURNS` | Turn limit for one worker. Unlimited by default. |
+
+Parrier has no built-in price list. Any run with a cap needs the three
+`PARRIER_PRICE_*` rates or `PARRIER_PRICING`; a headless run without them stops with a
+configuration error. In the console, set prices with <kbd>p</kbd> in `/model`.
 
 ## Behaviour
 
 | Variable | Meaning |
 | --- | --- |
-| `PARRIER_OPSEC_POSTURE` | `quiet`, `balanced` or `loud` |
-| `PARRIER_COVERAGE_PROFILE` | `light`, `web-default`, `api-default` or `android` |
+| `PARRIER_OPSEC_POSTURE` | `quiet`, `balanced` (default) or `loud` |
+| `PARRIER_COVERAGE_PROFILE` | `light` (default), `web-default`, `api-default` or `android` |
 | `PARRIER_OBJECTIVE` | A finding must match this regex before the run may finish |
-| `PARRIER_STOP_WHEN_DONE` | End the run once the task is accomplished |
+| `PARRIER_STOP_WHEN_DONE` | End the run once the task is accomplished. Needs an instruction. |
 | `PARRIER_PRIVACY` | `mask` hides hosts, emails, IPs and keys from the provider |
 
 ## Approvals
 
 `PARRIER_APPROVAL_POLICY` is JSON. `mode` sets the posture, and `tools` can raise or
-lower one tool's risk class, from `L0` (read-only) to `L3`:
+lower one tool's risk class, from `L0` (read-only) to `L3`, or set it to `FORBIDDEN`:
 
 ```bash
 export PARRIER_APPROVAL_POLICY='{"mode":"supervised","tools":{"http_request":"L1"}}'
@@ -86,19 +95,20 @@ export PARRIER_APPROVAL_POLICY='{"mode":"supervised","tools":{"http_request":"L1
 
 | Mode | Behaviour |
 | --- | --- |
-| `supervised` | Risky calls wait for approval. Console default. |
-| `auto` | Everything not forbidden runs. Headless default. |
-| `manual` | Everything above `L0` waits for approval. |
+| `auto` | Everything not forbidden runs. Default for headless runs and the console's full auto. |
+| `supervised` | Calls at `L1` to `L3` wait for approval. Used by the console's interactive mode. |
+| `manual` | Same gate as `supervised` today. |
 
-A malformed policy falls back to the defaults and says so in the run log.
+A malformed policy falls back to `supervised`, even in a headless run, and says so in
+`events.ndjson`. A typo therefore turns approvals on rather than off.
 
 ## Scope
 
 | Variable | Meaning |
 | --- | --- |
-| `PARRIER_TARGET_BANS` | Comma-separated hosts never to touch |
+| `PARRIER_TARGET_BANS` | Comma-separated domains never to touch, each with its subdomains. IP addresses cannot be banned. |
 | `PARRIER_TARGET_ALLOW` | Exceptions to the ban list |
-| `PARRIER_TARGET_BANS_FILE`, `PARRIER_TARGET_ALLOW_FILE` | The same, from files |
+| `PARRIER_TARGET_BANS_FILE`, `PARRIER_TARGET_ALLOW_FILE` | A JSON file, `{"domains":[...]}`, that replaces the inline list. A container path such as `/targets/bans.json`. |
 
 See [Scope and safety](/guides/safety/).
 
@@ -107,20 +117,20 @@ See [Scope and safety](/guides/safety/).
 | Variable | Meaning |
 | --- | --- |
 | `PARRIER_HTTP_PROXY` | One upstream proxy for agent traffic |
-| `PARRIER_PROXY_POOL` | Path of the [proxy pool](/guides/proxy-pool/) file |
+| `PARRIER_PROXY_POOL` | Path of the [proxy pool](/guides/proxy-pool/) file, inside the container and writable |
 | `PARRIER_CAIDO_URL`, `PARRIER_CAIDO_TOKEN` | Use your own Caido instance |
-| `PARRIER_SEARCH_PROVIDER`, `PARRIER_SEARCH_API_KEY` | Web search for the agents |
-| `PARRIER_CVE_LOOKUP` | Look up CVEs for detected versions |
+| `PARRIER_SEARCH_PROVIDER`, `PARRIER_SEARCH_API_KEY` | Web search for the agents. DuckDuckGo by default, Brave when a key is set. |
+| `PARRIER_CVE_LOOKUP` | Look up CVEs for detected versions. On by default. |
 
 ## Sandbox
 
 | Variable | Meaning |
 | --- | --- |
 | `PARRIER_SANDBOX_IMAGE` | Image the agents run commands in |
-| `PARRIER_SANDBOX_CPUS`, `PARRIER_SANDBOX_MEMORY`, `PARRIER_SANDBOX_PIDS` | Resource limits for one sandbox |
-| `PARRIER_SANDBOX_TIMEOUT` | Time limit for one command |
-| `PARRIER_SANDBOX_NETWORK` | Docker network the sandboxes join |
-| `PARRIER_HOST_RUNS_DIR`, `PARRIER_HOST_TARGETS_DIR` | Host folders for run output and targets |
+| `PARRIER_SANDBOX_CPUS`, `PARRIER_SANDBOX_MEMORY`, `PARRIER_SANDBOX_PIDS` | Resource limits for one sandbox. Default 2 CPUs, `2g`, 512. |
+| `PARRIER_SANDBOX_TIMEOUT` | Time limit for one command. Default `300s`. |
+| `PARRIER_SANDBOX_CAP_ADD` | Linux capabilities the sandbox keeps. Default `NET_RAW,DAC_OVERRIDE`. |
+| `PARRIER_HOST_RUNS_DIR`, `PARRIER_HOST_TARGETS_DIR` | Host folders for run output and targets. Set by the launcher. |
 
 ## Android
 

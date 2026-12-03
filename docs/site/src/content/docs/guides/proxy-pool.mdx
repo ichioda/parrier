@@ -9,35 +9,46 @@ When a site answers `403` or `429`, or stops answering, the agent asks the pool 
 another proxy and retries. It only ever sees an opaque ID, never the proxy's URL or
 credentials.
 
+The pool covers the agents' HTTP requests. Shell commands, scanners and probes in the
+sandbox still connect directly.
+
 <Steps>
 
-1. **Open the panel** with `/proxy` in the console.
+1. **Open the panel** with `/proxy` in the console. It is also the **proxy** tab of
+   `/settings`.
 
-2. **Add your proxies.** HTTP proxy URLs, with credentials if they need them.
+2. **Add your proxies.** `http`, `https`, `socks5` or `socks5h` URLs, with credentials
+   if they need them. Press <kbd>Enter</kbd> to add one; it is tested straight away.
 
 3. **Test them.** A test is a real request through the proxy, to
    `https://ipinfo.io/json` by default, and reports the exit IP, location and latency.
-   Only `2xx` and `3xx` answers pass.
+   Only `2xx` and `3xx` answers within 8 seconds pass. <kbd>t</kbd> changes the test
+   URL. Untested proxies are never handed to an agent.
 
-4. **Choose a mode.**
-   - `single` sticks to one proxy and fails over when it is blocked.
-   - `pool` rotates through every healthy proxy.
+4. **Choose a mode** with <kbd>m</kbd>.
+   - **rotate**, the default, hands out the next healthy proxy for each request.
+   - **sticky** keeps one proxy until it fails, then moves on.
 
 </Steps>
 
+<kbd>d</kbd> deletes the selected proxy.
+
 ## Retirement
 
-Three consecutive reported blocks retire a proxy. Blocks are often temporary and per
-target, so a retired proxy is re-tested automatically after 10 minutes and returns if
-it passes.
+Three reported blocks since a proxy's last passing test retire it. Blocks are often
+temporary and per target, so a retired proxy is re-tested automatically after 10
+minutes and returns if it passes.
 
 ## Storage
 
-The pool is a `0600` JSON file holding the mode, the test URL and the proxies. For
-scripts, point Parrier at a prepared file:
+The pool is a `0600` JSON file in Parrier's data volume, holding the mode, the test URL
+and the proxies, so it survives updates. For scripts, point Parrier at a prepared file.
+The path is inside the container and must be writable, because the pool records test
+results back into it:
 
 ```bash
-export PARRIER_PROXY_POOL=/path/to/proxies.json
+# ~/.parrier/runs/proxies.json on your machine
+export PARRIER_PROXY_POOL=/runs/proxies.json
 ```
 
 <Aside>

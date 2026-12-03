@@ -6,14 +6,26 @@ description: Run Parrier headless from a script or CI, and the flags and subcomm
 import { Aside } from '@astrojs/starlight/components';
 
 Anything after `parrier` is passed to the engine in its container. From a source
-checkout, `./parrier.sh` (or `./parrier.ps1`) does the same. Without `chat`, Parrier runs one scan headless and exits.
+checkout, `./parrier.sh` (or `./parrier.ps1`) does the same. With `-t`, Parrier runs one scan
+headless and exits. A bare `parrier` with no arguments stops with `-t <target> is
+required`; use `parrier chat` for the console.
+
+A headless run reads its model from `PARRIER_MODEL` and `PARRIER_API_KEY`
+([Scripts and CI](/start/models/#scripts-and-ci)).
 
 ```bash
-parrier -t https://shop.lab.local --scan-mode standard --max-budget 5
-parrier -t android://com.example.app
-parrier apk /targets/app.apk
+parrier -t https://shop.lab.local --scan-mode standard --max-budget 0
+parrier -t android://com.example.app --max-budget 0
+parrier apk /targets/app.apk --max-budget 0
 parrier --resume <run-name>
 ```
+
+<Aside type="caution">
+Every scan mode has a default spend cap, and a cap needs model prices. Without
+`PARRIER_PRICE_INPUT_PER_MTOK`, `PARRIER_PRICE_CACHED_INPUT_PER_MTOK` and
+`PARRIER_PRICE_OUTPUT_PER_MTOK`, a headless run stops with a configuration error
+unless you pass `--max-budget 0`. Set the three prices to keep a real cap.
+</Aside>
 
 ## Flags
 
@@ -22,14 +34,14 @@ parrier --resume <run-name>
 | `-t <target>` | URL, host, IP, `android://<package>` or an app file. Required unless `--resume`. |
 | `--scan-mode` | `quick` (default), `standard` or `deep`. Restored on resume. |
 | `--instruction <text>` | Scope or focus for the engagement. |
-| `--max-budget <usd>` | Shared spend cap. `0` disables it; a positive cap needs complete model pricing. |
-| `--max-turns <n>` | Maximum model turns. `0` uses the scan mode's preset. |
+| `--max-budget <usd>` | Shared spend cap. Default by scan mode: quick 5, standard 35, deep 120 USD. `0` disables it; any cap needs complete model pricing. |
+| `--max-turns <n>` | Maximum lead turns. Omit it for the scan mode's preset: quick 50, standard 300, deep 1000. |
 | `--model <id>` | Model override, for example `deepseek/deepseek-chat`. |
 | `--attach <file>` | Stage a file into the run workspace for the agents. Repeatable. |
 | `--live-target <url>` | Authorized live target for dynamic follow-up after static APK analysis. Repeatable. |
 | `--objective <regex>` | A recorded finding must match this before the run may finish. |
-| `--prior <run-dir>` | Stage a previous run's findings, coverage and report into this one. |
-| `--resume <run-dir>` | Resume an interrupted run. |
+| `--prior <run-name>` | Stage a previous run's findings, coverage and report into this one. |
+| `--resume <run-name>` | Resume an interrupted run. Its budget and turn limit come back unless you pass them again. |
 | `--run-name <name>` | Run directory name. Default: `<slug>_<hex>`. |
 | `--output <dir>` | Runs directory inside the container. Default: `/runs`. |
 | `--version` | Print the version and exit. |
@@ -40,9 +52,11 @@ parrier --resume <run-name>
 | --- | --- |
 | `chat` | Open the interactive [console](/guides/console/) |
 | `apk <file>` | Scan an APK; shorthand for `-t <file>` |
-| `devices` | List adb devices |
-| `android setup` | Install and start the pinned frida-server on the device |
+| `devices` | List adb devices and their packages. `--json` for scripts. |
+| `android setup` | Install and start the pinned frida-server on the device. Optional: `android://` runs do this themselves. |
 | `android proxy-clear` | Remove a proxy setting left on the device by a killed run |
+
+The Android commands take `--device <serial>` when more than one device is attached.
 
 The installed launcher adds:
 

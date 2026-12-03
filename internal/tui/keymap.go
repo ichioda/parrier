@@ -25,7 +25,7 @@ var keymapGroups = []keymapGroup{
 	{"global", []keymapRow{
 		{"?", "open or close this keymap"},
 		{"esc", "close the keymap or the panel below it"},
-		{"ctrl+c", "quit the console · live runs keep running"},
+		{"ctrl+c", "quit the console · ends live runs"},
 		{"pgup / pgdn", "page the transcript"},
 		{"home / end", "jump to the first line or back to the tail"},
 	}},

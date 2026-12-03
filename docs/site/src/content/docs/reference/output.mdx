@@ -6,20 +6,24 @@ description: What a finished run leaves on disk, and how to resume or extend it.
 import { FileTree } from '@astrojs/starlight/components';
 
 Each run writes one directory under `~/.parrier/runs/` (`parrier_runs/` in a source
-checkout), named `<slug>_<hex>` unless you pass `--run-name`.
+checkout). Console runs are named `tui-<target>-<hex>`, extensions
+`<previous run>-extended-<hex>`, and headless runs `pentest_<hex>` unless you pass
+`--run-name`.
 
 <FileTree>
 - runs/
-  - shop-lab-local_3f9a1c/
+  - tui-shop.lab-3f9a1c/
     - penetration_test_report.md the report
-    - vulnerabilities/ one Markdown file per confirmed finding
+    - vulnerabilities/ one Markdown file per confirmed finding, `<id>-<severity>-<title>.md`
     - vulnerabilities.json
     - vulnerabilities.csv
     - leads.json suspicions that were not proven
     - coverage.json what was exercised
     - events.ndjson replayable timeline
-    - run.json
+    - run.json the run record: target, settings, usage, outcome
     - workspace/ files the agents created or were given
+    - .state/ what `--resume` needs: messages, agents, identities, pending decisions
+    - engine.json present only while the run is live
 </FileTree>
 
 ## Findings and leads
@@ -37,11 +41,14 @@ replays it to show a past run. The schema is in [Events](/reference/events/).
 
 ```bash
 # Pick up an interrupted run where it stopped.
-parrier --resume shop-lab-local_3f9a1c
+parrier --resume tui-shop.lab-3f9a1c
 
 # Start a new run that builds on a finished one.
-parrier -t https://shop.lab.local --prior shop-lab-local_3f9a1c \
+parrier -t https://shop.lab.local --prior tui-shop.lab-3f9a1c \
   --instruction "Go deeper on the checkout flow"
 ```
 
-In the console, `/extend` does the same as `--prior`.
+The new run gets the old run's record, findings, coverage and report under `prior/` in
+its workspace and builds on them. In the console, <kbd>e</kbd> on a finished run or
+`/extend` does the same. Run names resolve inside `/runs`, the container's view of
+`~/.parrier/runs/`.

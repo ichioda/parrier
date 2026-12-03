@@ -143,6 +143,7 @@ func run(args []string) int {
 		LiveTargets: liveTargets,
 		Attachments: attach,
 		ResumeDir:   resumeDir,
+		PriorRun:    prior,
 		ScanMode:    scanMode,
 		BudgetSet:   visited["max-budget"],
 		MaxTurnsSet: visited["max-turns"],

@@ -15,7 +15,9 @@ sandbox container, never on your machine.
 <Steps>
 
 1. **Plan.** The lead reads the target, your task and the scan mode, then splits the
-   attack surface into work for recon, exploitation and validation workers.
+   attack surface into work for recon, exploitation and validation workers. Report
+   and cleanup workers finish the job. In `standard` and `deep` the lead only
+   orchestrates; in `quick` it may run tools itself.
 
 2. **Test in parallel.** Workers run in the background. The lead collects results as
    they finish, so a fast worker's lead can be acted on while a slow one is still
@@ -45,17 +47,24 @@ approval mode:
 
 | Mode | Behaviour |
 | --- | --- |
-| `supervised` | Default in the console. Risky calls wait for your approval. |
-| `auto` | Runs everything that is not forbidden. Default for headless runs. |
-| `manual` | Every call above read-only waits for you. |
+| `auto` | Runs everything that is not forbidden. The default, in the console (full auto) and for headless runs. |
+| `supervised` | Risky calls wait for your approval. Used when the console's run mode is interactive. |
+| `manual` | Same gate as `supervised` today. |
 
-In the console, `/runmode` switches between interactive and full auto. For scripts,
-set `PARRIER_APPROVAL_POLICY`; see [Configuration](/reference/configuration/#approvals).
+Risky means shell commands, state-changing HTTP requests (POST, PUT, DELETE and the
+like), replaying requests through the proxy, session and identity-replay tools,
+finding validation, GraphQL probes and Frida hooks. GET requests, recon and the run's
+own bookkeeping never wait.
+
+In the console, <kbd>Ctrl</kbd>+<kbd>L</kbd> or `/runmode interactive` turns approvals
+on; see [Console](/guides/console/#run-mode-and-approvals). For scripts, set
+`PARRIER_APPROVAL_POLICY`; see [Configuration](/reference/configuration/#approvals).
 
 ## Playbooks
 
 Over 80 Markdown playbooks in `skills/` tell the agents how to test specific
-technologies and vulnerability classes. Add your own:
+technologies and vulnerability classes. Agents search them and load the ones that fit
+the target.
 
 <FileTree>
 - skills/
@@ -65,6 +74,11 @@ technologies and vulnerability classes. Add your own:
   - scan_modes/ quick, standard, deep
   - custom/ **your playbooks go here**
 </FileTree>
+
+The playbooks are built into the engine image. To add your own, work from a source
+checkout: put a Markdown file in `skills/custom/` with frontmatter that sets `name` and
+`description` (files without both are skipped), then run `./parrier.sh dev`, which
+mounts `skills/`, or rebuild with `./parrier.sh build`.
 
 ## What survives a crash
 

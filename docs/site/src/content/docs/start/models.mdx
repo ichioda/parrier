@@ -132,6 +132,10 @@ into the container.
 ```bash
 export PARRIER_MODEL="deepseek/deepseek-chat"
 export PARRIER_API_KEY="<your key>"
+# Prices in USD per million tokens: input, cached input, output.
+export PARRIER_PRICE_INPUT_PER_MTOK=0.27
+export PARRIER_PRICE_CACHED_INPUT_PER_MTOK=0.07
+export PARRIER_PRICE_OUTPUT_PER_MTOK=1.1
 parrier -t https://shop.lab.local --max-budget 5
 ```
 </TabItem>
@@ -139,10 +143,18 @@ parrier -t https://shop.lab.local --max-budget 5
 ```powershell
 $env:PARRIER_MODEL = "deepseek/deepseek-chat"
 $env:PARRIER_API_KEY = "<your key>"
+# Prices in USD per million tokens: input, cached input, output.
+$env:PARRIER_PRICE_INPUT_PER_MTOK = "0.27"
+$env:PARRIER_PRICE_CACHED_INPUT_PER_MTOK = "0.07"
+$env:PARRIER_PRICE_OUTPUT_PER_MTOK = "1.1"
 parrier -t https://shop.lab.local --max-budget 5
 ```
 </TabItem>
 </Tabs>
+
+Headless runs always have a cap (5, 35 or 120 USD by scan mode), so they need all three
+prices. Without them the run stops with a configuration error; `--max-budget 0` runs
+with no cap instead.
 
 `PARRIER_API_BASE`, `PARRIER_PROTOCOL`, `PARRIER_ROLE_MODELS` and the
 `PARRIER_PRICE_*` rates cover everything the panel does. They are listed in

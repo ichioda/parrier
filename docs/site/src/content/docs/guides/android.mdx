@@ -43,9 +43,13 @@ your host**, so any device or emulator `adb devices` shows is usable.
    parrier devices
    ```
 
-   With several devices attached, set `PARRIER_ANDROID_DEVICE=<serial>`.
+   With several devices attached, set `PARRIER_ANDROID_DEVICE=<serial>`. A device on
+   adb over TCP (`adb tcpip 5555`) can be named with
+   `PARRIER_DEVICE_ADDR=host.docker.internal:5555`.
 
-3. **Install frida-server.** Frida injection needs a rooted device or emulator.
+3. **Optionally pre-check Frida.** Frida injection needs a rooted device or emulator.
+   Every `android://` run installs and starts the pinned frida-server itself before the
+   first model call; run this to check the device ahead of time:
 
    ```bash
    parrier android setup
@@ -58,7 +62,8 @@ your host**, so any device or emulator `adb devices` shows is usable.
 <Aside type="danger" title="adb has no authentication">
 `adb -a` listens on every interface, and anyone who can reach port 5037 controls every
 attached device. Firewall the port to the Docker bridge, or set
-`PARRIER_ADB_SERVER_SOCKET` to an address you control. An Android run's sandbox can
+`PARRIER_ADB_SERVER_SOCKET` (format `tcp:<host>:<port>`, default
+`tcp:host.docker.internal:5037`) to an address you control. An Android run's sandbox can
 also issue any adb command against your host server.
 </Aside>
 
@@ -74,8 +79,27 @@ also issue any adb command against your host server.
 | `frida_script` | Built-in scripts: `unpin`, `native_unpin`, `flutter_unpin`, `bypass`, `trace`, `http_capture` |
 | `setup_android_proxy` | Route the device through Caido and trust its CA |
 
-Hooks run for one window: 8 seconds by default, 120 at most. The lab image, built from a
-source checkout with `./parrier.sh build-lab`, adds `jadx`, `apktool`, `radare2` and `objection`.
+The device tools (`pull_apk`, `ensure_frida`, `frida_*`, `setup_android_proxy`) exist on
+`android://` runs. A static run against an app file (`.apk`, `.apks`, `.xapk` or `.apkm`)
+gets `hermes_decompile` and the sandbox tools. Hooks run for one window: 8 seconds by
+default, 120 at most.
+
+### The lab image
+
+The lab image adds `jadx`, `apktool`, `radare2`, `objection` and an `adb` client. It is
+not published, so build it from a source checkout:
+
+```bash
+./parrier.sh build       # the lab image builds on top of the sandbox image
+./parrier.sh build-lab
+```
+
+A source checkout switches Android runs to it automatically. An installed Parrier pins
+its sandbox image, so point it at the lab image yourself; every run then uses it:
+
+```bash
+export PARRIER_SANDBOX_IMAGE=parrier-lab:local
+```
 
 ## Traffic capture with Caido
 
@@ -91,8 +115,14 @@ export PARRIER_CAIDO_URL=http://host.docker.internal:<port>
 export PARRIER_CAIDO_TOKEN=<token>   # without it, Caido must allow guests
 ```
 
-That Caido must listen on the host loopback at the same port and start with
+The device reaches Caido on the host loopback through `adb reverse`, and on Linux the
+engine reaches the host through the Docker bridge. So on Linux, Caido has to listen on
+both at the same port, for example `0.0.0.0:<port>`. Start it with
 `--ui-domain host.docker.internal`, or its DNS-rebinding protection answers 403.
+
+A dynamic run refuses to start while the capture path (Caido, its CA on the device,
+`adb reverse`) is not ready, and says why. `PARRIER_PROXY_REQUIRED=0` lets it run
+without traffic capture.
 
 If a killed run left a proxy setting on the device, clear it:
 

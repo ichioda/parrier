@@ -24,7 +24,7 @@ var paletteCommands = []paletteCmd{
 	{"depth", "scan depth: quick · standard · deep", false},
 	{"posture", "traffic posture: quiet · balanced · loud", false},
 	{"privacy", "hide target data from the provider: on / off", false},
-	{"coverage", "coverage gate: light · web · api · android", false},
+	{"coverage", "coverage gate: light · web-default · api-default · android", false},
 	{"stop-when-done", "end the run when the task is accomplished", false},
 	{"runmode", "interactive or full auto for the next run", false},
 	{"effort", "reasoning effort: auto · none · low · medium · high · max", false},
@@ -33,7 +33,7 @@ var paletteCommands = []paletteCmd{
 	{"extend", "continue a past run with a new instruction", false},
 	{"report", "open the report of a finished run", false},
 	{"help", "keys and commands", false},
-	{"quit", "leave the console · runs keep running", false},
+	{"quit", "leave the console · ends live runs", false},
 	{"clear", "clear the draft and attachments", false},
 }
 

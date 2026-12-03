@@ -69,7 +69,7 @@ attack traffic.
 
 | Command | What it does |
 | --- | --- |
-| `parrier update` | Pull the images for the installed version |
+| `parrier update` | Pull the engine and proxy images again for the installed version. To move to a new version, run the install command again. |
 | `parrier down` | Stop and remove Parrier's containers |
 
 <details>
@@ -82,6 +82,7 @@ Set these before running the install command.
 | `PARRIER_HOME` | Install folder. Default `~/.parrier`. |
 | `PARRIER_VERSION` | Image tag to install. Default: the version the installer pins. |
 | `PARRIER_WITH_SANDBOX=1` | Pull the sandbox image now instead of on the first scan |
+| `PARRIER_NAMESPACE`, `PARRIER_REGISTRY` | Pull the images from another Docker Hub account or registry |
 
 </details>
 
@@ -94,20 +95,21 @@ Set these before running the install command.
   recon worker their own model, so cheap calls stay cheap.
 - **Set your scope.** Nothing is banned by default. Use `PARRIER_TARGET_BANS` and
   `PARRIER_TARGET_ALLOW`; see [Scope and safety](/guides/safety/).
-- **Pick a depth.** `quick` is the default. `standard` covers the whole attack
-  surface; `deep` follows findings into impact chains.
+- **Pick a depth.** The console starts at `deep`, which follows findings into impact
+  chains; `standard` covers the whole attack surface for less, and `quick` is a fast
+  pass. Headless runs default to `quick`.
 - **Decide on privacy.** `/privacy on` keeps hosts, emails and IPs away from the model
   provider. See [Privacy gateway](/guides/privacy-gateway/).
 
 ## Run without the console
 
 ```bash
-parrier -t https://shop.lab.local --scan-mode standard --max-budget 5
+parrier -t https://shop.lab.local --scan-mode standard --max-budget 0
 ```
 
-Headless runs take the model from `PARRIER_MODEL` and `PARRIER_API_KEY`
-([Scripts and CI](/start/models/#scripts-and-ci)) and approve automatically unless you
-set an approval policy. Every flag is on the [Command line](/guides/command-line/) page.
+Headless runs take the model from `PARRIER_MODEL` and `PARRIER_API_KEY`, and need the
+model's prices for any spend cap ([Scripts and CI](/start/models/#scripts-and-ci)).
+They approve automatically unless you set an approval policy. Every flag is on the [Command line](/guides/command-line/) page.
 
 ## Build from source
 

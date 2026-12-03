@@ -5,9 +5,10 @@ description: The interactive console, its command palette and the keys for steer
 
 import { Aside } from '@astrojs/starlight/components';
 
-`parrier chat` opens the console, and the console is where you set Parrier up: models,
-keys, prices, scope, privacy and limits are all panels here, saved between sessions.
-Environment variables are only needed for [headless runs](/start/models/#scripts-and-ci).
+`parrier chat` opens the console, and the console is where you set Parrier up and drive
+it: models, keys, prices, scope, privacy and limits are panels here, and a live run can
+be steered, paused and answered from the same screen. Environment variables are only
+needed for [headless runs](/start/models/#scripts-and-ci).
 
 Paste a target into the box, add a task on the next line if you want, and press
 <kbd>Enter</kbd>. The line under the box shows the model, depth, budget cap and run
@@ -21,38 +22,63 @@ keymap.
 | --- | --- |
 | `/model` | Connect providers from 13 presets, pick a model from the key's live catalog, set prices, and assign a model per agent role. See [Models and providers](/start/models/). |
 | `/settings` | One bar of tabs: **model**, **roles**, **proxy**, **privacy**, **scope**, **limits**, **sandbox**. Move between tabs with <kbd>←</kbd> <kbd>→</kbd>. |
-| `/budget` | Spend cap in USD for the next run |
 | `/devices` | Android device and app, see [Android](/guides/android/) |
 | `/proxy` | Outbound proxies, see [Proxy pool](/guides/proxy-pool/) |
 
 The **scope** tab holds allowed and banned hosts, **limits** the lead's turn limit and
 how many workers run at once, and **sandbox** the image the agents' commands run in.
 
+Providers, roles, posture, privacy and the `/settings` tabs are saved. Depth, budget,
+run mode, coverage and stop-when-done apply to this session only: each session starts
+at `deep`, a 10 USD cap, full auto and `light` coverage.
+
+## Attach files
+
+Paste or drop file paths into the box to attach them; each shows as a chip. If no
+target is set yet, the first lone path becomes the target, which is how you scan an
+APK. <kbd>Backspace</kbd> on an empty box removes the last chip, and `/clear` drops the
+draft and every attachment.
+
 ## Commands
 
 Type <kbd>/</kbd> to open the palette. It filters as you type: `/tgt` finds `/target`.
+<kbd>Tab</kbd> inserts the selected completion. Commands that take a value cycle or
+toggle when you leave it out.
 
 | Command | What it does |
 | --- | --- |
-| `/target` | Set the target: URL, host, `android://pkg`, or an app file |
+| `/target [value]` | Set the target: URL, host, `android://pkg`, or an app file |
 | `/model` | Providers, models, prices and per-role models ([Models and providers](/start/models/)) |
 | `/devices` | Pick an Android device and app |
 | `/proxy` | Add and test outbound proxies ([Proxy pool](/guides/proxy-pool/)) |
 | `/settings` | Every setting: model, roles, proxy, privacy, scope, limits, sandbox |
 | `/depth` | Scan depth: `quick` · `standard` · `deep` |
-| `/posture` | Traffic posture: `quiet` · `balanced` · `loud` |
+| `/posture` | Traffic posture: `quiet` · `balanced` · `loud`. Default `balanced`. |
 | `/privacy` | Hide target data from the provider: on or off |
-| `/coverage` | Coverage gate: `light` · `web` · `api` · `android` |
-| `/stop-when-done` | End the run when the task is accomplished |
-| `/runmode` | Interactive with approvals, or full auto, for the next run |
-| `/effort` | Reasoning effort: `auto` · `none` · `low` · `medium` · `high` · `max` |
-| `/budget` | Spend cap in USD (`0` means no cap) |
+| `/coverage` | Coverage gate: `light` · `web-default` · `api-default` · `android` |
+| `/stop-when-done [on\|off]` | End the run when the task is accomplished |
+| `/runmode [auto\|interactive]` | Full auto, or interactive with approvals, for the next run |
+| `/effort [level]` | Reasoning effort: `auto` · `none` · `low` · `medium` · `high` · `max` |
+| `/budget [usd]` | Spend cap in USD for the next run (`0` means no cap) |
 | `/runs` | Switch to a live run or open a past one |
 | `/extend` | Continue a past run with a new instruction |
-| `/report` | Open the report of a finished run |
-| `/quit` | Leave the console; live runs keep running |
+| `/help` | Keys and commands, same as <kbd>?</kbd> |
+| `/clear` | Clear the draft and its attachments |
+| `/quit` | Leave the console |
 
-## Traffic posture
+Older spellings still work: `/providers` for `/model`, `/open` for `/runs`, `/auto` for
+`/runmode`, `/q` for `/quit`.
+
+<kbd>↑</kbd> on the first line of the box brings back your previous prompt, and
+<kbd>Ctrl</kbd>+<kbd>Y</kbd> copies the draft.
+
+### Depth
+
+`quick` lets the lead run tools itself for a fast pass. `standard` and `deep` make the
+lead orchestrate only, handing all testing to workers; `deep` also follows findings
+into impact chains.
+
+### Traffic posture
 
 | Posture | How the agents behave |
 | --- | --- |
@@ -61,6 +87,25 @@ Type <kbd>/</kbd> to open the palette. It filters as you type: `/tgt` finds `/ta
 | `loud` | Broader payload families and bounded parallel variants once a signal justifies them. |
 
 Posture changes volume, never scope or the evidence bar.
+
+## Run mode and approvals
+
+Runs start in **full auto**: agents act without asking, and destructive commands are
+still refused. Switch to **interactive** with <kbd>Ctrl</kbd>+<kbd>L</kbd>,
+`/runmode interactive`, or a click on the settings row. In interactive mode, risky
+actions such as shell commands, state-changing HTTP requests and Frida hooks wait for
+you. See [How it works](/start/how-it-works/#approvals).
+
+When a request or a question from the lead is waiting and the box is empty:
+
+| Key | Action |
+| --- | --- |
+| <kbd>y</kbd> / <kbd>n</kbd> | Approve or deny the request |
+| <kbd>1</kbd>–<kbd>9</kbd> | Pick one of the offered answers |
+| Text, then <kbd>Enter</kbd> | Answer in your own words |
+
+<kbd>Esc</kbd> never counts as a denial. With several requests waiting, the oldest one
+takes the keys and the banner shows how many more are queued.
 
 ## During a run
 
@@ -73,22 +118,54 @@ Posture changes volume, never scope or the evidence bar.
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> | Start another run; this one keeps running |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Switch to another run |
 | <kbd>Tab</kbd> | Move between the prompt and the transcript |
+| <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd> | Scroll the transcript |
 | <kbd>[</kbd> <kbd>]</kbd> | Side tabs: findings, to-do, notes |
+| <kbd>o</kbd> or <kbd>Enter</kbd> | Open the selected item; <kbd>y</kbd> copies it |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Expand the agent rail, or dock it again |
+| <kbd>Space</kbd> | Fold a branch of the agent rail |
+| <kbd>x</kbd> | Stop the agent selected in the rail, after a <kbd>y</kbd> |
 | <kbd>!</kbd> | System log, every notice with sequence numbers |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd> | Compact or comfortable density |
+
+Typing `vuln-0003` in an instruction pulls in that finding's details, so "retest
+vuln-0003 as the admin user" works as written.
+
+### Run commands
+
+| Command | Action |
+| --- | --- |
+| `/pause` · `/resume` | Pause or resume the run |
+| `/seize` | Stop the run, after a confirm |
+| `/findings` | Count findings by severity |
+| `/report` | Show where the run's report and artifacts are |
+| `/new` | Start another run, same as <kbd>Ctrl</kbd>+<kbd>W</kbd> |
 
 ### Steering workers
 
 | Command | Action |
 | --- | --- |
+| `/btw <agent>` | Show that agent's conversation in the transcript |
+| `/btw [@agent] <text>` | Tell one agent something, or the lead when you name none |
 | `/steer <agent> <text>` | Send one worker an instruction. `/steer ! …` interrupts its current call first. |
 | `/stop-agent <agent>` | Cancel one worker's in-flight call |
 | `/extend-worker <agent> <turns> [usd]` | Raise a live worker's turn or budget cap |
 
+While you are looking at a worker's conversation, <kbd>Esc</kbd> pauses that worker
+and returns to the lead. A second <kbd>Esc</kbd> interrupts the run as usual.
+
+## Past runs
+
+<kbd>Ctrl</kbd>+<kbd>R</kbd> or `/runs` opens the runs panel. <kbd>Tab</kbd> or
+<kbd>←</kbd> <kbd>→</kbd> switches between live runs and history, typing filters, and
+<kbd>Enter</kbd> opens a run. On a past run, <kbd>e</kbd> extends it with a new
+instruction and <kbd>d</kbd> opens its folder.
+
 When a run finishes, press <kbd>e</kbd> to extend it, <kbd>n</kbd> for a new run,
 <kbd>v</kbd> for its artifacts, or <kbd>q</kbd> to quit.
 
-<Aside type="tip">
-Leaving the console with <kbd>Ctrl</kbd>+<kbd>C</kbd> or `/quit` does not stop live
-runs. Reopen them with <kbd>Ctrl</kbd>+<kbd>R</kbd>.
+<Aside type="caution">
+The console and its runs share one container. Quitting the console with
+<kbd>Ctrl</kbd>+<kbd>C</kbd> or `/quit` ends any run still going. Use
+<kbd>Ctrl</kbd>+<kbd>W</kbd> to start more runs side by side instead, and pick up an
+interrupted run with `parrier --resume <run-name>`.
 </Aside>
