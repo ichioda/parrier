@@ -652,7 +652,7 @@ func TestRecentRunsInlineList(t *testing.T) {
 	// Open: the list shows runs with status glyph and cost.
 	m.openRunsPanel()
 	out = stripANSI(m.View().Content)
-	if !strings.Contains(out, "run-e") || !strings.Contains(out, "✓") || !strings.Contains(out, "$0.500") {
+	if !strings.Contains(out, "run-e") || !strings.Contains(out, "✓") || !strings.Contains(out, "$0.50") {
 		t.Fatalf("panel missing the newest run:\n%s", out)
 	}
 

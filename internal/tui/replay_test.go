@@ -195,8 +195,8 @@ func TestReplayFinishedCardFields(t *testing.T) {
 	for _, want := range []string{
 		"status    completed",
 		"reason    objective_met",
-		"cost      $0.4200",
-		"turns     1",
+		"cost      $0.42",
+		"turns     0",
 		"1 critical",
 		dir,
 		"[n] home · [v] artifacts · [q] quit",

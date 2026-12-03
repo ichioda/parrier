@@ -223,7 +223,9 @@ type Snapshot struct {
 	Cost         float64
 	CapUSD       float64
 	CostComplete bool
-	Turns        int // model turns (one budget_updated each)
+	Turns        int // the lead's model turns (one lead usage_updated each)
+	// run_finished totals, preferred by the finished card when present.
+	Totals *events.Totals
 	// Delivered is the cumulative instruction_delivered count per agent.
 	Delivered map[string]int
 
@@ -465,6 +467,9 @@ func (s *EventState) Apply(raw json.RawMessage) {
 	case "usage_updated":
 		a := s.agent(ev.Agent, now)
 		a.Turns++
+		if ev.Agent == "" || ev.Agent == "lead" {
+			s.snap.Turns++
+		}
 		a.State = AgentWorking
 		if ev.SpentUSD != nil {
 			a.SpentUSD = *ev.SpentUSD
@@ -488,7 +493,6 @@ func (s *EventState) Apply(raw json.RawMessage) {
 		}
 
 	case "budget_updated":
-		s.snap.Turns++
 		if ev.SpentUSD != nil {
 			v := *ev.SpentUSD
 			s.budget = &v
@@ -614,6 +618,8 @@ func (s *EventState) Apply(raw json.RawMessage) {
 			s.snap.Status = ev.Status
 		}
 		if ev.Totals != nil {
+			t := *ev.Totals
+			s.snap.Totals = &t
 			v := ev.Totals.SpentUSD
 			s.budget = &v
 			if ev.Totals.CostComplete != nil {

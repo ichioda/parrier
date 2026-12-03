@@ -1080,9 +1080,9 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 	if capUSD <= 0 {
 		capUSD = opt.ConfigBudget
 	}
-	cost := fmt.Sprintf("$%.2f", opt.BudgetShown)
+	cost := formatUSD(opt.BudgetShown)
 	if capUSD > 0 {
-		cost += fmt.Sprintf(" / $%.2f ", capUSD) + renderBudgetBar(th, opt.BudgetShown, capUSD)
+		cost += " / " + formatUSD(capUSD) + " " + renderBudgetBar(th, opt.BudgetShown, capUSD)
 	} else {
 		// No cap: say what the meter actually is, not a disabled knob.
 		cost += " · unbudgeted"
@@ -1093,8 +1093,8 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 	for _, a := range snap.Agents {
 		totalTokens += a.InputTokens + a.OutputTokens
 	}
-	tokens := formatTokens(totalTokens)
-	turns := fmt.Sprintf("%d turns", snap.Turns)
+	tokens := humanTokens(totalTokens) + " tok"
+	turns := pluralTurns(snap.Turns)
 	if opt.MaxTurns > 0 {
 		turns = fmt.Sprintf("%d/%d turns", snap.Turns, opt.MaxTurns)
 	}
@@ -1167,17 +1167,34 @@ func targetOrRun(snap Snapshot) string {
 	return snap.RunID
 }
 
-// formatTokens renders a token count compactly: 1.2M above a million, 128K
-// below, raw under a thousand.
-func formatTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM tok", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%dK tok", n/1_000)
-	default:
-		return fmt.Sprintf("%d tok", n)
+// formatUSD is the one money format: cents, or four decimals under a cent.
+func formatUSD(v float64) string {
+	if v > 0 && v < 0.01 {
+		return fmt.Sprintf("$%.4f", v)
 	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
+func pluralFindings(n int) string {
+	if n == 1 {
+		return "1 finding"
+	}
+	return fmt.Sprintf("%d findings", n)
+}
+
+func pluralTurns(n int) string {
+	if n == 1 {
+		return "1 turn"
+	}
+	return fmt.Sprintf("%d turns", n)
+}
+
+// clock is a thinking clock: formatDuration, never empty.
+func clock(d time.Duration) string {
+	if s := formatDuration(max(d, 0)); s != "" {
+		return s
+	}
+	return "0s"
 }
 
 // renderBudgetBar draws the animated fill: filled cells accent, remainder dim.
@@ -1201,7 +1218,7 @@ func agentThinking(snap Snapshot, th theme, agent string, now time.Time) string 
 			continue
 		}
 		if d, ok := snap.Thinking(agent, now); ok {
-			return th.dim.Render(fmt.Sprintf("%s %s thinking %.0fs…", kindGlyph(a.Kind), displayName(agent), max(d.Seconds(), 0)))
+			return th.dim.Render(fmt.Sprintf("%s %s thinking %s…", kindGlyph(a.Kind), displayName(agent), clock(d)))
 		}
 	}
 	return ""
@@ -1394,7 +1411,7 @@ func railLines(snap Snapshot, th theme, opt renderOpts) []railLine {
 		active := a.State == AgentWorking || a.State == AgentCreated
 		suffix := ""
 		if a.Findings > 0 {
-			suffix = " " + th.dim.Render(fmt.Sprintf("(%d)", a.Findings))
+			suffix = " " + th.dim.Render(pluralFindings(a.Findings))
 		}
 		switch {
 		case active && snap.Status != events.StatusPaused && !snap.Finished:
@@ -1460,7 +1477,7 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 	if reason == "" {
 		reason = "—"
 	}
-	costLine := fmt.Sprintf("$%.4f", snap.Cost)
+	costLine := formatUSD(snap.Cost)
 	if !snap.CostComplete {
 		costLine += " (incomplete pricing)"
 	}
@@ -1471,7 +1488,9 @@ func renderFinishedCard(snap Snapshot, th theme, opt renderOpts, runDir string) 
 		outTok += a.OutputTokens
 	}
 	cachePct := 0.0
-	if in > 0 {
+	if t := snap.Totals; t != nil {
+		in, cached, cachePct = int64(t.InputTokens), int64(t.CachedInputTokens), t.CacheHitPct
+	} else if in > 0 {
 		cachePct = float64(cached) / float64(in) * 100
 	}
 
@@ -1547,8 +1566,8 @@ func thinkingStatus(snap Snapshot, th theme, now time.Time) string {
 			continue
 		}
 		if d, ok := snap.Thinking(a.Name, now); ok {
-			parts = append(parts, th.dim.Render(fmt.Sprintf("%s %s %.0fs",
-				kindGlyph(a.Kind), displayName(a.Name), max(d.Seconds(), 0))))
+			parts = append(parts, th.dim.Render(fmt.Sprintf("%s %s %s",
+				kindGlyph(a.Kind), displayName(a.Name), clock(d))))
 		}
 	}
 	if len(parts) == 0 {

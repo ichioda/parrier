@@ -1907,7 +1907,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		}
 		msg := fmt.Sprintf("extend sent to %s · +%d turns", agent, turns)
 		if budget > 0 {
-			msg += fmt.Sprintf(" · +%.4f USD", budget)
+			msg += " · +" + formatUSD(budget)
 		}
 		r.notice(msg)
 		return nil

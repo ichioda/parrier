@@ -193,8 +193,8 @@ func TestRunsPanelLiveCard(t *testing.T) {
 	for _, want := range []string{
 		"running 1", // tab label with count
 		"history",
-		"1h",     // the severity breakdown tail
-		"$0.740", // cost
+		"1h",    // the severity breakdown tail
+		"$0.74", // cost
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("panel missing %q:\n%s", want, out)

@@ -486,7 +486,7 @@ func TestFinishedCardFields(t *testing.T) {
 	opt := renderOpts{Width: 100, Frame: 0}
 	dump := plainText(renderFinishedCard(snap, newTheme(true), opt, "parrier_runs/run-x"))
 	for _, want := range []string{
-		"completed", "objective_met", "$1.2345", "3m12s", "29",
+		"completed", "objective_met", "$1.23", "3m12s", "29",
 		"120.0k in", "67%", "1 critical", "2 high", "parrier_runs/run-x",
 		"[e] extend", "[n] new run",
 	} {
@@ -608,14 +608,86 @@ func TestAgentIdentityRow(t *testing.T) {
 }
 
 // Cached input is already part of PromptTokens; adding it again would inflate
-// the header from 129K to 209K tokens.
+// the header from 129K to 209.0k tokens.
 func TestHeaderDoesNotDoubleCountCachedTokens(t *testing.T) {
 	snap := Snapshot{Agents: []AgentState{{
 		Name: "lead", Kind: KindLead, InputTokens: 120_000,
 		CachedInputTokens: 80_000, OutputTokens: 9_000,
 	}}}
 	header := strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 120}), "\n")
-	if !strings.Contains(header, "129K tok") || strings.Contains(header, "209K tok") {
+	if !strings.Contains(header, "129.0k tok") || strings.Contains(header, "209.0k tok") {
 		t.Fatalf("cached input was double counted: %q", header)
+	}
+}
+
+func TestFormatUSD(t *testing.T) {
+	for v, want := range map[float64]string{0.42: "$0.42", 0.0031: "$0.0031", 0: "$0.00", 12.5: "$12.50"} {
+		if got := formatUSD(v); got != want {
+			t.Errorf("formatUSD(%v) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestHeaderAndCardShareFormats(t *testing.T) {
+	snap := Snapshot{Cost: 0.0031, Agents: []AgentState{{Name: "lead", Kind: KindLead, InputTokens: 40_000, OutputTokens: 4_200}}}
+	th := newTheme(true)
+	header := stripANSI(strings.Join(renderHeader(snap, th, renderOpts{Width: 140, BudgetShown: 0.0031}), "\n"))
+	var card []string
+	for _, l := range renderFinishedCard(snap, th, renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"$0.0031", "4.2k"} {
+		if !strings.Contains(header, want) || !strings.Contains(c, want) {
+			t.Fatalf("want %q in both\nheader: %s\ncard: %s", want, header, c)
+		}
+	}
+}
+
+func TestTurnsCountLeadOnly(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewBudget(0.1, 10, 1, 0, nil), events.NewBudget(0.2, 10, 1, 0, nil),
+		events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1), events.NewUsage("recon", 0.1, 10, 1, 0, 0, 1))
+	snap := st.Snapshot()
+	h := stripANSI(strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 140, MaxTurns: 150}), "\n"))
+	if !strings.Contains(h, "1/150 turns") {
+		t.Fatalf("header: %s", h)
+	}
+}
+
+func TestCardUsesRunFinishedTotals(t *testing.T) {
+	snap := Snapshot{Totals: &events.Totals{InputTokens: 80000, CachedInputTokens: 30000, CacheHitPct: 37.5}}
+	var card []string
+	for _, l := range renderFinishedCard(snap, newTheme(true), renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"80.0k in", "30.0k cached (38%)"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("missing %q:\n%s", want, c)
+		}
+	}
+}
+
+func TestReplayTurnsPlural(t *testing.T) {
+	evs := append([]string{}, finishedEvents(t)...)
+	evs = append(evs[:6], append([]string{eventLine(t, 7, events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1))}, evs[6:]...)...)
+	r := replayScreen(t, replayDir(t, "completed", evs...))
+	header := strings.Split(stripANSI(r.render()), "\n")[0]
+	if !strings.Contains(header, "1 turn") || strings.Contains(header, "1 turns") {
+		t.Fatalf("header %q", header)
+	}
+}
+
+func TestThinkingClockUsesFormatDuration(t *testing.T) {
+	if got := clock(125 * time.Second); got != "2m05s" {
+		t.Fatalf("clock = %q", got)
+	}
+}
+
+func TestRailFindingSuffix(t *testing.T) {
+	if pluralFindings(1) != "1 finding" || pluralFindings(2) != "2 findings" {
+		t.Fatal("pluralFindings")
 	}
 }

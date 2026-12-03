@@ -3086,7 +3086,7 @@ func formatCost(cost float64) string {
 	if cost <= 0 {
 		return "—"
 	}
-	return fmt.Sprintf("$%.3f", cost)
+	return formatUSD(cost)
 }
 
 // truncate shortens s to w terminal cells, ellipsis included. It is the
