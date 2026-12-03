@@ -29,6 +29,9 @@ Specs that are draft, approved or in progress. Each line: spec link · status ·
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-03: `parrier update` re-runs the published installer, and the console
+  checks that installer's pinned version on start to offer the update. One source
+  of truth: the popup offers exactly what `update` installs.
 - 2026-12-03: macOS gets its own installer at `/install-mac`
   (`install/install-macos.sh`): it starts Docker, handles zsh's PATH and notes
   Apple Silicon emulation. Its compose file and launcher must equal

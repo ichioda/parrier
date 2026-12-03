@@ -253,7 +253,10 @@ if ($networks -notcontains 'parrier-sandbox-egress') {
 }
 
 switch ($args[0]) {
-    'update' { & docker compose -f $compose pull; exit $LASTEXITCODE }
+    # Re-run the published installer: it rewrites the compose file with the
+    # new release's pinned tags, rewrites this launcher and pulls the images.
+    # Pulling alone would only refresh the tag already installed.
+    'update' { Invoke-RestMethod https://parrier.udp.re/install.ps1 | Invoke-Expression; exit $LASTEXITCODE }
     'down'   { & docker compose -f $compose down; exit $LASTEXITCODE }
 }
 
