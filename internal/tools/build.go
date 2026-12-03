@@ -407,6 +407,11 @@ func Build(cfg Config) ([]tool.InvokableTool, error) {
 			return nil, err
 		}
 		tools = append(tools, hermesTools...)
+		apkTools, err := newAPKTools(cfg.Workspace, cfg.Executor, cfg.Hermes)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, apkTools...)
 		proxyTools, err := newAndroidProxyTools(cfg.AndroidProxy)
 		if err != nil {
 			return nil, err

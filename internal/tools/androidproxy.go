@@ -77,8 +77,11 @@ const (
 // androidCAInstallScript installs the pushed CA as a *system* cert on a rooted
 // device: Android 7+ ignores user certs for app traffic. The read-only cacerts
 // dir is shadowed with a tmpfs, the stock certs restored, then ours added as
-// $1.0, where $1 is the cert's OpenSSL subject_hash_old. $1 is passed
-// positionally so the hash is never interpolated into the script body.
+// $1.0, where $1 is the cert's OpenSSL subject_hash_old. On Android 14+ (API
+// 34+), system trust anchors also live in the Conscrypt APEX store, which is
+// shadowed the same way and best-effort propagated into zygote mount
+// namespaces. $1 is passed positionally so the hash is never interpolated into
+// the script body.
 const androidCAInstallScript = `set -e
 D=/system/etc/security/cacerts
 mkdir -p /data/local/tmp/cacerts-copy
@@ -89,6 +92,25 @@ cp /data/local/tmp/caido-ca.pem $D/$1.0
 chown root:root $D/*
 chmod 644 $D/*
 chcon u:object_r:system_file:s0 $D/* 2>/dev/null || true
+A=/apex/com.android.conscrypt/cacerts
+if [ -d $A ]; then
+  mkdir -p /data/local/tmp/apex-cacerts-copy
+  cp /data/local/tmp/cacerts-copy/* /data/local/tmp/apex-cacerts-copy/ 2>/dev/null || true
+  cp $A/* /data/local/tmp/apex-cacerts-copy/ 2>/dev/null || true
+  mount -t tmpfs tmpfs $A
+  cp /data/local/tmp/apex-cacerts-copy/* $A/ 2>/dev/null || true
+  cp /data/local/tmp/caido-ca.pem $A/$1.0
+  chown root:root $A/*
+  chmod 644 $A/*
+  chcon u:object_r:system_security_cacerts_file:s0 $A $A/* 2>/dev/null || chcon u:object_r:system_file:s0 $A $A/* 2>/dev/null || true
+  if command -v nsenter >/dev/null 2>&1 && command -v pidof >/dev/null 2>&1; then
+    for name in zygote zygote64; do
+      for pid in $(pidof $name 2>/dev/null || true); do
+        nsenter --mount=/proc/$pid/ns/mnt -- sh -c "mount -t tmpfs tmpfs $A && { cp /data/local/tmp/apex-cacerts-copy/* $A/ 2>/dev/null || true; } && cp /data/local/tmp/caido-ca.pem $A/$1.0 && chown root:root $A/* && chmod 644 $A/* && { chcon u:object_r:system_security_cacerts_file:s0 $A $A/* 2>/dev/null || chcon u:object_r:system_file:s0 $A $A/* 2>/dev/null || true; }" 2>/dev/null || true
+      done
+    done
+  fi
+fi
 `
 
 // androidProxyVerifyStatus values. "skipped" means the device has no curl, so
@@ -213,6 +235,9 @@ func newAndroidProxyTools(cfg AndroidProxyConfig) ([]tool.InvokableTool, error) 
 }
 
 func runSetupAndroidProxy(ctx context.Context, cfg AndroidProxyConfig, in *SetupAndroidProxyInput) string {
+	if in == nil {
+		in = &SetupAndroidProxyInput{}
+	}
 	adbPath := strings.TrimSpace(cfg.ADB)
 	if adbPath == "" {
 		path, err := android.LocateADB(nil, nil)
@@ -222,14 +247,15 @@ func runSetupAndroidProxy(ctx context.Context, cfg AndroidProxyConfig, in *Setup
 		}
 		adbPath = path
 	}
+	device := firstNonEmpty(in.Device, os.Getenv("PARRIER_ANDROID_DEVICE"))
 	report, err := SetupAndroidProxy(ctx, AndroidProxyOptions{
-		ADB: adbPath, Device: in.Device, ListenPort: in.ListenPort,
+		ADB: adbPath, Device: device, ListenPort: in.ListenPort,
 		CaidoURL: cfg.CaidoURL, Teardown: in.Teardown,
 		Runner: cfg.Runner, Client: cfg.Client,
 	})
 	if err != nil {
 		data, _ := json.MarshalIndent(map[string]any{
-			"success": false, "device": in.Device, "error": err.Error(),
+			"success": false, "device": device, "error": err.Error(),
 		}, "", "  ")
 		return string(data)
 	}
@@ -256,16 +282,17 @@ func SetupAndroidProxy(ctx context.Context, opts AndroidProxyOptions) (*AndroidP
 	if err != nil {
 		return nil, err
 	}
+	device := firstNonEmpty(opts.Device, os.Getenv("PARRIER_ANDROID_DEVICE"))
 	a := proxyADB{path: opts.ADB, run: opts.Runner, timeout: opts.Timeout}
 	report := &AndroidProxyReport{
-		Device: strings.TrimSpace(opts.Device), CaidoPort: port,
+		Device: device, CaidoPort: port,
 		ListenPort: opts.ListenPort, Teardown: opts.Teardown,
 		Verify: AndroidProxyVerify{Status: proxyVerifySkipped},
 	}
 	// Recover adbd before mutating anything, but never kill the shared adb
 	// server. A persistent failure stops before reverse/proxy/mount changes.
 	serial, err := android.RecoverDevice(ctx, android.RecoverOptions{
-		ADB: opts.ADB, Device: opts.Device, Runner: opts.Runner, Timeout: opts.Timeout,
+		ADB: opts.ADB, Device: device, Runner: opts.Runner, Timeout: opts.Timeout,
 	})
 	if err != nil {
 		return nil, err

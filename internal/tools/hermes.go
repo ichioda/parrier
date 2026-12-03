@@ -20,6 +20,7 @@ import (
 	"github.com/cloudwego/eino/components/tool/utils"
 
 	"parrier/internal/frida"
+	"parrier/internal/sandbox"
 )
 
 // HermesConfig gates the hermes_decompile tool. It is enabled for dynamic
@@ -103,7 +104,7 @@ func runHermesDecompile(ctx context.Context, ws *Workspace, in *HermesDecompileI
 	if err != nil {
 		return "", err
 	}
-	src, err := ws.resolve(in.Path)
+	src, err := resolveHermesInput(ws, in.Path)
 	if err != nil {
 		return "", err
 	}
@@ -168,6 +169,66 @@ func runHermesDecompile(ctx context.Context, ws *Workspace, in *HermesDecompileI
 	}
 	result["success"] = true
 	return hermesJSON(result), nil
+}
+
+// resolveHermesInput resolves a read-only input APK or bundle path. It tries the
+// workspace jail first, then allows read-only paths strictly inside the targets
+// root ($PARRIER_TARGETS_DIR or /targets) after resolving symlinks.
+func resolveHermesInput(ws *Workspace, raw string) (string, error) {
+	if ws == nil {
+		return "", fmt.Errorf("no workspace configured")
+	}
+	resolved, wsErr := ws.resolve(raw)
+	if wsErr == nil {
+		return resolved, nil
+	}
+	targetsRoot := strings.TrimSpace(os.Getenv("PARRIER_TARGETS_DIR"))
+	if targetsRoot == "" {
+		targetsRoot = sandbox.TargetsMount
+	}
+	targetsRoot = filepath.Clean(targetsRoot)
+
+	p := strings.TrimSpace(raw)
+	var candidate string
+	switch {
+	case hasAliasPrefix(p, sandbox.TargetsMount), hasAliasPrefix(p, `\targets`):
+		tail := strings.TrimPrefix(p, sandbox.TargetsMount)
+		tail = strings.TrimPrefix(tail, `\targets`)
+		tail = strings.TrimLeft(tail, "\\/")
+		candidate = filepath.Join(targetsRoot, filepath.FromSlash(tail))
+	case filepath.IsAbs(p) || (len(p) > 1 && p[1] == ':'):
+		clean := filepath.Clean(p)
+		realRoot, _ := filepath.EvalSymlinks(targetsRoot)
+		if !pathWithin(targetsRoot, clean) && (realRoot == "" || !pathWithin(realRoot, clean)) {
+			return "", wsErr
+		}
+		candidate = clean
+	default:
+		return "", wsErr
+	}
+
+	st, err := os.Stat(targetsRoot)
+	if err != nil {
+		return "", fmt.Errorf("targets directory %q unavailable: %w", targetsRoot, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("targets root %q is not a directory", targetsRoot)
+	}
+	realRoot, err := filepath.EvalSymlinks(targetsRoot)
+	if err != nil {
+		return "", err
+	}
+	if !pathWithin(targetsRoot, candidate) && !pathWithin(realRoot, candidate) {
+		return "", wsErr
+	}
+	realPath, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", err
+	}
+	if !pathWithin(realRoot, realPath) || filepath.Clean(realPath) == filepath.Clean(realRoot) {
+		return "", fmt.Errorf("path escapes targets directory: %s", raw)
+	}
+	return realPath, nil
 }
 
 func hermesMode(mode string) (string, error) {

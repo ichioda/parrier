@@ -258,6 +258,45 @@ func TestPullAPKDeviceDefaultsToAdbSerial(t *testing.T) {
 	}
 }
 
+func TestPullAPKDeviceFallsBackToEnv(t *testing.T) {
+	ws := newPullWorkspace(t)
+	remote := "/data/app/~~abc==/" + pullTestPkg + "-def==/base.apk"
+	t.Setenv("PARRIER_ANDROID_DEVICE", "emulator-5556")
+
+	fake := &fakeADB{
+		replies: map[string]string{
+			"-s emulator-5556 shell pm path " + pullTestPkg: "package:" + remote + "\n",
+		},
+		pulls: map[string]string{remote: "base"},
+	}
+	doc := pullTestDoc(t, pullAPKs(context.Background(), ws, pullAPKOptions{
+		Package: pullTestPkg, ADB: "/fake/adb", Runner: fake.run,
+	}))
+	if doc["success"] != true || doc["device"] != "emulator-5556" {
+		t.Fatalf("device: %v", doc)
+	}
+	if fake.called("get-serialno") {
+		t.Fatalf("must not probe get-serialno when PARRIER_ANDROID_DEVICE is set: %v", fake.calls)
+	}
+	if !fake.called("-s emulator-5556 pull " + remote) {
+		t.Fatalf("pull did not target PARRIER_ANDROID_DEVICE: %v", fake.calls)
+	}
+
+	// Explicit device always wins over PARRIER_ANDROID_DEVICE.
+	explicitFake := &fakeADB{
+		replies: map[string]string{
+			"-s emulator-5554 shell pm path " + pullTestPkg: "package:" + remote + "\n",
+		},
+		pulls: map[string]string{remote: "base"},
+	}
+	doc = pullTestDoc(t, pullAPKs(context.Background(), ws, pullAPKOptions{
+		Package: pullTestPkg, Device: "emulator-5554", ADB: "/fake/adb", Runner: explicitFake.run,
+	}))
+	if doc["success"] != true || doc["device"] != "emulator-5554" {
+		t.Fatalf("explicit device should override env: %v", doc)
+	}
+}
+
 func TestPullAPKADBMissing(t *testing.T) {
 	ws := newPullWorkspace(t)
 	doc := pullTestDoc(t, pullAPKs(context.Background(), ws, pullAPKOptions{Package: pullTestPkg}))

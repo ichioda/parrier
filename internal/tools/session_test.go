@@ -182,7 +182,7 @@ func TestToolMask(t *testing.T) {
 		}
 		return false
 	}
-	android := []string{"frida", "hermes", "pull_apk", "setup_android"}
+	android := []string{"frida", "hermes", "pull_apk", "setup_android", "apk_"}
 	host := []string{"shodan_", "net_exposure"}
 	all := names(Config{})
 	if !hasAny(all, android...) || !hasAny(all, host...) {

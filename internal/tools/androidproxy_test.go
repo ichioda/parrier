@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -568,5 +570,120 @@ func TestSetupAndroidProxyNoticesChangedCA(t *testing.T) {
 	}
 	if !report.CAInstalled {
 		t.Fatalf("a changed pin must not stop the install: %+v", report)
+	}
+}
+
+func TestSetupAndroidProxyDeviceFallsBackToEnv(t *testing.T) {
+	isolateCaPin(t)
+	server := caServer(t)
+	t.Setenv("PARRIER_ANDROID_DEVICE", "emulator-5556")
+
+	adb := &fakeProxyADB{reply: func(args []string) (string, error) {
+		switch {
+		case hasArgs(args, "shell", "sha256sum"):
+			return caPEMsha256Hex(testCaidoCA) + "  /system/etc/security/cacerts/" + testCaidoCAHashName + "\n", nil
+		case hasArgs(args, "shell", "curl"):
+			return "200", nil
+		}
+		return "", nil
+	}}
+
+	report, err := SetupAndroidProxy(context.Background(), AndroidProxyOptions{
+		ADB: "adb", CaidoURL: server.URL, Runner: adb.run, Client: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Success || report.Device != "emulator-5556" {
+		t.Fatalf("report=%+v, want device=emulator-5556", report)
+	}
+	if call := adb.find(func(a []string) bool { return hasArgs(a, "devices", "-l") }); call != nil {
+		t.Fatalf("must not probe devices -l when PARRIER_ANDROID_DEVICE is set: %v", call)
+	}
+	if call := adb.find(func(a []string) bool { return hasArgs(a, "reverse", "tcp:8080") }); call == nil || !hasArgs(call, "-s", "emulator-5556") {
+		t.Fatalf("reverse did not target PARRIER_ANDROID_DEVICE: %v", call)
+	}
+
+	// Tool wrapper runSetupAndroidProxy also respects PARRIER_ANDROID_DEVICE on both success and failure.
+	out := runSetupAndroidProxy(context.Background(), AndroidProxyConfig{
+		Enabled: true, ADB: "adb", CaidoURL: server.URL, Runner: adb.run, Client: server.Client(),
+	}, &SetupAndroidProxyInput{})
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("result is not JSON: %v\n%s", err, out)
+	}
+	if doc["success"] != true || doc["device"] != "emulator-5556" {
+		t.Fatalf("runSetupAndroidProxy doc=%v", doc)
+	}
+
+	errOut := runSetupAndroidProxy(context.Background(), AndroidProxyConfig{
+		Enabled: true, ADB: "adb", CaidoURL: "not a url", Runner: adb.run, Client: server.Client(),
+	}, &SetupAndroidProxyInput{})
+	var errDoc map[string]any
+	if err := json.Unmarshal([]byte(errOut), &errDoc); err != nil {
+		t.Fatalf("error result is not JSON: %v\n%s", err, errOut)
+	}
+	if errDoc["success"] != false || errDoc["device"] != "emulator-5556" {
+		t.Fatalf("runSetupAndroidProxy error doc=%v", errDoc)
+	}
+
+	// Explicit device overrides PARRIER_ANDROID_DEVICE.
+	explicitReport, err := SetupAndroidProxy(context.Background(), AndroidProxyOptions{
+		ADB: "adb", Device: "emulator-5554", CaidoURL: server.URL, Runner: adb.run, Client: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitReport.Device != "emulator-5554" {
+		t.Fatalf("explicit device=%q want emulator-5554", explicitReport.Device)
+	}
+}
+
+func TestSetupAndroidProxyCAInstallScriptSupportsApexConscrypt(t *testing.T) {
+	isolateCaPin(t)
+	server := caServer(t)
+	adb := &fakeProxyADB{reply: func(args []string) (string, error) {
+		switch {
+		case hasArgs(args, "shell", "curl"):
+			return "200", nil
+		case hasArgs(args, "shell", "sha256sum"):
+			return caPEMsha256Hex(testCaidoCA) + "  /system/etc/security/cacerts/" + testCaidoCAHashName + "\n", nil
+		}
+		return "", nil
+	}}
+	if _, err := SetupAndroidProxy(context.Background(), AndroidProxyOptions{
+		ADB: "adb", Device: "emulator-5554", CaidoURL: server.URL, Runner: adb.run, Client: server.Client(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	install := adb.find(func(a []string) bool { return hasArgs(a, "su 0 sh -c") })
+	if install == nil {
+		t.Fatalf("no root install call: %v", adb.calls)
+	}
+	cmd := install[len(install)-1]
+	for _, want := range []string{
+		"/system/etc/security/cacerts",
+		"/apex/com.android.conscrypt/cacerts",
+		"if [ -d $A ]",
+		"mount -t tmpfs tmpfs $A",
+		"$A/$1.0",
+		"chown root:root $A/*",
+		"chmod 644 $A/*",
+		"chcon",
+		"command -v nsenter",
+		"command -v pidof",
+		"zygote",
+		"zygote64",
+		"nsenter --mount=/proc/$pid/ns/mnt",
+		"|| true",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("install command missing %q:\n%s", want, cmd)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if out, err := exec.Command("sh", "-n", "-c", androidCAInstallScript).CombinedOutput(); err != nil {
+			t.Fatalf("sh -n failed: %v\n%s", err, out)
+		}
 	}
 }

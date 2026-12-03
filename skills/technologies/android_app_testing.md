@@ -9,10 +9,10 @@ triggers: "android, apk, androidmanifest, adb shell"
 You are assessing an Android app on an attached device, emulator, or APK file: static review first, then runtime. Use Parrier's dedicated Android tools first — they resolve the device and workspace consistently:
 
 - `ensure_frida`, `frida_list_apps`, `frida_list_procs`, `frida_enumerate`, `frida_script`, `frida_spawn_hook`, `frida_attach`
-- `pull_apk`, `hermes_decompile`, `setup_android_proxy`
+- `pull_apk`, `apk_inspect`, `apk_decompile`, `hermes_decompile`, `setup_android_proxy`
 - `proxy_status`, `proxy_list_requests`, `proxy_view_request`, `proxy_repeat_request`, `proxy_list_sitemap`
 
-Use `exec_command` for static analysis (`jadx`, `apktool`, `aapt`, `apksigner`, `zipalign`, `rg`, `radare2`, `objection` in the lab image) and `adb` commands not covered above. Never run `adb kill-server`, `adb start-server`, or `adb -a` — the adb server belongs to the host.
+Use `exec_command` for follow-up grep/string searches and `aapt`, `apksigner`, `zipalign`, `radare2`, `objection`, or `adb` commands not covered above. Never run `adb kill-server`, `adb start-server`, or `adb -a` — the adb server belongs to the host.
 
 Every finding ties back to **OWASP MASVS v2 / MASTG v2** (`MASVS-STORAGE`, `MASVS-CRYPTO`, `MASVS-AUTH`, `MASVS-NETWORK`, `MASVS-PLATFORM`, `MASVS-CODE`, `MASVS-RESILIENCE`) and scores only demonstrated impact.
 
@@ -51,16 +51,16 @@ Re-dump the UI hierarchy after each action because coordinates shift when layout
 
 ### Decoding and decompiling
 
-On the lab image (`./parrier.sh build-lab`), `jadx`, `apktool`, and `aapt` provide the static surface:
+Start every static review with **`apk_inspect(path=...)`** — it runs in pure Go on both the stock and lab images with zero Java dependency, accepts `/workspace/...` or `/targets/...` APK paths, and returns structured JSON for `AndroidManifest.xml` (package, SDK versions, `debuggable`, `allow_backup`, `uses_cleartext_traffic`, `network_security_config`, permissions, exported components + deep-link intent filters), framework detection (`flutter`, `react-native-hermes`, `react-native-jsc`, `xamarin`, `cordova`, `native`), native `.so` ABIs, v1 and v2/v3 signing, and notable config/bundle/certificate files (`include_files=true` lists up to 200 ZIP entries).
+
+For full Java and smali decompilation on the lab image (`./parrier.sh build-lab`), call **`apk_decompile(path=..., tool="jadx"|"apktool"|"both")`** (writes to `/workspace/decompiled/java` and/or `/workspace/decompiled/smali` by default, with `JAVA_OPTS="-Xmx2g"` and a bounded `output_tail`). Use `exec_command` with `aapt` only when you need extra resource metadata:
 
 ```bash
-apktool d -f -o /workspace/out/app /targets/app.apk
-jadx -d /workspace/out/app-java /targets/app.apk
 aapt dump badging /targets/app.apk
 aapt dump xmltree /targets/app.apk AndroidManifest.xml
 ```
 
-If `jadx`/`apktool` are unavailable on a stock image, do not `apt`/`pip` install inside `exec_command`; rely on `pull_apk`, `hermes_decompile`, `unzip`/`strings`, and dynamic `frida_*` analysis, and note the static-tool gap in coverage.
+If `apk_decompile` reports `jadx`/`apktool` unavailable on a stock image, do not `apt`/`pip` install inside `exec_command`; rely on `apk_inspect`, `pull_apk`, `hermes_decompile`, `unzip`/`strings`, and dynamic `frida_*` analysis, and note the static-tool gap in coverage.
 
 ### Two static approaches: choose by the question
 

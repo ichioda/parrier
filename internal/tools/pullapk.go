@@ -92,7 +92,7 @@ func pullAPKs(ctx context.Context, ws *Workspace, opts pullAPKOptions) map[strin
 	}
 	result["adb"] = opts.ADB
 
-	dev := strings.TrimSpace(opts.Device)
+	dev := firstNonEmpty(opts.Device, os.Getenv("PARRIER_ANDROID_DEVICE"))
 	if dev == "" {
 		// adb picks the only connected device; name it so the result is honest.
 		if out, err := adbDo(ctx, opts, adbArgs("", "get-serialno")...); err == nil {

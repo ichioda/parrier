@@ -92,6 +92,10 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 		return "update plan", pick("content", "action")
 	case "notes":
 		return "note", pick("note")
+	case "apk_inspect":
+		return "inspect APK", pick("path")
+	case "apk_decompile":
+		return "decompile APK", pick("path")
 	case "hermes_decompile":
 		return "decompile", pick("path")
 	case "pull_apk":

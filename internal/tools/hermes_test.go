@@ -157,6 +157,83 @@ func TestHermesMissingBundle(t *testing.T) {
 	}
 }
 
+func TestHermesTargetsInputReadOnly(t *testing.T) {
+	ws := newHermesWorkspace(t)
+	targetsDir := t.TempDir()
+	t.Setenv("PARRIER_TARGETS_DIR", targetsDir)
+	t.Setenv("PARRIER_HBC_BIN", writeHermesStub(t, hermesStubOK))
+
+	apk := filepath.Join(targetsDir, "app.apk")
+	writeHermesZip(t, apk, map[string][]byte{"assets/index.android.bundle": hermesHeaderBytes(96)})
+
+	doc := runHermesJSON(t, ws, &HermesDecompileInput{Path: "/targets/app.apk"})
+	if doc["success"] != true || doc["kind"] != hermesKindBytecode || doc["apk_entry"] != "assets/index.android.bundle" {
+		t.Fatalf("targets input result=%v", doc)
+	}
+	if doc["hasm_path"] != "hermes/index.android.bundle.hasm" || doc["decompiled_path"] != "hermes/index.android.bundle.js" {
+		t.Fatalf("outputs must stay inside workspace: %v / %v", doc["hasm_path"], doc["decompiled_path"])
+	}
+	// Nothing may be written back into the read-only targets directory.
+	entries, err := os.ReadDir(targetsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "app.apk" {
+		t.Fatalf("unexpected writes to targets dir: %v", entries)
+	}
+	// out_dir must never write into /targets.
+	if _, err := runHermesDecompile(context.Background(), ws, &HermesDecompileInput{
+		Path:   "/targets/app.apk",
+		OutDir: "/targets/out",
+	}); err == nil {
+		t.Fatal("out_dir under /targets must be rejected")
+	}
+	// Direct path under PARRIER_TARGETS_DIR is also accepted.
+	doc = runHermesJSON(t, ws, &HermesDecompileInput{Path: apk, OutDir: "direct"})
+	if doc["success"] != true || doc["hasm_path"] != "direct/index.android.bundle.hasm" {
+		t.Fatalf("direct targets path result=%v", doc)
+	}
+}
+
+func TestHermesTargetsRejectsSymlinkEscape(t *testing.T) {
+	ws := newHermesWorkspace(t)
+	targetsDir := t.TempDir()
+	outsideDir := t.TempDir()
+	t.Setenv("PARRIER_TARGETS_DIR", targetsDir)
+
+	outsideAPK := filepath.Join(outsideDir, "secret.apk")
+	writeHermesZip(t, outsideAPK, map[string][]byte{"assets/index.android.bundle": []byte("var secret = 1;\n")})
+
+	fileLink := filepath.Join(targetsDir, "escape.apk")
+	if err := os.Symlink(outsideAPK, fileLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	dirLink := filepath.Join(targetsDir, "dirlink")
+	if err := os.Symlink(outsideDir, dirLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	danglingLink := filepath.Join(targetsDir, "dangling.apk")
+	if err := os.Symlink(filepath.Join(outsideDir, "missing.apk"), danglingLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	for _, bad := range []string{
+		"/targets/escape.apk",
+		"/targets/dirlink/secret.apk",
+		"/targets/dangling.apk",
+		"/targets/../" + filepath.Base(outsideDir) + "/secret.apk",
+		"/targets",
+		outsideAPK,
+	} {
+		if _, err := resolveHermesInput(ws, bad); err == nil {
+			t.Errorf("resolveHermesInput(%q) should fail", bad)
+		}
+		if _, err := runHermesDecompile(context.Background(), ws, &HermesDecompileInput{Path: bad}); err == nil {
+			t.Errorf("runHermesDecompile(%q) should fail", bad)
+		}
+	}
+}
+
 func newHermesWorkspace(t *testing.T) *Workspace {
 	t.Helper()
 	ws, err := NewWorkspace(t.TempDir())
