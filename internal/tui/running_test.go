@@ -1705,3 +1705,46 @@ func TestFindingRowOpensDetail(t *testing.T) {
 		t.Fatalf("click did not open the finding: %+v", clicked.detail)
 	}
 }
+
+// A question that names the tool but not the risk still shows the risk, once.
+func TestDecisionBannerKeepsRiskWhenQuestionOmitsIt(t *testing.T) {
+	d := PendingDecision{ID: "op-1", Agent: "lead", Tool: "exec_command", Risk: "high",
+		Text: "run exec_command on host"}
+	got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200))
+	if strings.Count(got, "exec_command") != 1 || strings.Count(got, "(high)") != 1 {
+		t.Fatalf("banner = %q", got)
+	}
+	d = PendingDecision{ID: "op-2", Agent: "lead", Tool: "", Risk: "high", Text: "go?"}
+	if got := ansi.Strip(decisionBannerLine(d, 1, newTheme(true), 200)); !strings.Contains(got, "(high)") {
+		t.Fatalf("empty tool dropped the risk: %q", got)
+	}
+}
+
+// Opening a finding while approve is armed must not let enter approve from the modal.
+func TestArmedApproveDoesNotFireFromFindingModal(t *testing.T) {
+	r, pr := approvalFixture(t)
+	applyDecision(t, r, events.NewFinding(events.FindingRecorded{
+		ID: "F-9", Title: "XSS", Severity: "high", AgentName: "lead"}), 91)
+	r.skipReveal()
+	r.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	r.render()
+	var rect hitRect
+	for _, h := range r.hits.rects {
+		if i, ok := hitIndex(h.id, hitTxLine); ok && i < len(r.lineKeys) && strings.HasPrefix(r.lineKeys[i], "finding:") {
+			rect = h
+			break
+		}
+	}
+	if rect.id == "" {
+		t.Fatal("no finding row")
+	}
+	r.Update(clickAt(rect.x+1, rect.y))
+	if !r.detail.open {
+		t.Fatal("modal did not open")
+	}
+	r.Update(teaKey("enter"))
+	noVerb(t, pr)
+	if len(r.pendingDecisions()) != 1 {
+		t.Fatal("decision answered from inside the modal")
+	}
+}

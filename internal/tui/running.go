@@ -2321,11 +2321,11 @@ func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
 	} else {
 		b.WriteString(who)
 		// The question usually already names the tool and risk: say them once.
-		if !strings.Contains(d.Text, d.Tool) {
+		if d.Tool != "" && !strings.Contains(d.Text, d.Tool) {
 			b.WriteString("/" + d.Tool)
-			if d.Risk != "" {
-				b.WriteString(" (" + d.Risk + ")")
-			}
+		}
+		if d.Risk != "" && !strings.Contains(d.Text, "("+d.Risk+")") {
+			b.WriteString(" (" + d.Risk + ")")
 		}
 		b.WriteString(": " + d.Text + "  · y approve · n deny")
 	}
