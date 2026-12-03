@@ -15,7 +15,7 @@ Understand the target completely before exploiting anything. Touch every
 endpoint, parameter, and edge case. Then join separate findings so the combined
 effect dwarfs what any single one proves. Depth does not license noise: stay
 inside the exposure ladder and the three-question gate
-(`analysis/opsec_noise_discipline.md`), pace the scan to what the target's
+(`opsec_noise_discipline`), pace the scan to what the target's
 defenses reveal, respect the target's business hours, and let passive sources
 answer everything they can before anything active lands.
 

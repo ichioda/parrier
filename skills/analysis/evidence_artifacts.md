@@ -71,7 +71,7 @@ The report closes with what the engagement left behind:
 
 Every filed finding links three things:
 
-1. **The request(s)**: proxy request ids from `list_requests` / `view_request`, cited by id and never paraphrased.
+1. **The request(s)**: proxy request ids from `proxy_list_requests` / `proxy_view_request`, cited by id and never paraphrased.
 2. **The artifact(s)**: saved raw output plus any decode or reproduction script, named by filename. A reproduction script is evidence in its own right, because the reader can rerun it.
 3. **The interpretation**: what the artifacts establish together, stated once, with the negative control that rules out coincidence (the same request shape without the payload does NOT produce the effect).
 

@@ -142,7 +142,7 @@ device or emulator is needed for the dynamic tools.
 | `ensure_frida` | Install and start the pinned frida-server |
 | `frida_enumerate` | Classes, methods, native modules |
 | `frida_spawn_hook` `frida_attach` | Run your own script |
-| `frida_script` | `unpin` · `native_unpin` · `flutter_unpin` · `bypass` · `trace` · `http_capture` |
+| `frida_script` | `unpin` · `native_unpin` · `flutter_unpin` · `bypass` · `trace` · `http_capture` · `crypto` · `storage` · `biometric` · `webview` · `ipc` (composable, e.g. `bypass,unpin`) |
 | `setup_android_proxy` | Route the device through Caido and trust its CA |
 
 The lab image adds `jadx`, `apktool`, `radare2` and `objection`. Hooks run for one window

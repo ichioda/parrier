@@ -92,7 +92,7 @@ Impact is what you demonstrated, sized the way you demonstrated it.
 
 ## Writing Records Other Agents Can Consume
 
-- **Shared notes.** One capability per note, or one table row per capability inside a chain note, tagged with domain and object, so `list_notes(search="metadata")` surfaces the fact rather than a wall of prose.
+- **Shared notes.** One capability per note (`notes`), tagged with domain and object (e.g., `cap:aws:metadata:iam-role`), so searching `notes.md` surfaces the fact rather than a wall of prose.
 - **Coverage.** The surface that produced a capability records the outcome there, with the artifact reference in `evidence`.
 - **Reports.** The impact paragraph restates confirmed capabilities alongside their constraints and lists unconfirmed hops separately.
 

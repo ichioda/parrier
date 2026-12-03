@@ -55,6 +55,7 @@ HINTS = {
     "compile_error": "JS failed to compile; check syntax",
     "class_not_loaded": "class not loaded yet — spawn=true for startup classes, or enumerate to get the real name",
     "missing_bridge_import": "add `import Java from 'frida-java-bridge';` at top level",
+    "script_error": "script threw a runtime exception; inspect script_errors and fix the JS",
     "process_died": "process died in-window — add root-check + System.exit overrides, then retry",
     "no_messages": "hook never fired — invoke the path from JS (Java.choose+call) or bump timeout",
 }
@@ -91,6 +92,8 @@ def classify_session(descriptions, detached_reason, send_count):
             return "class_not_loaded"
         if "'Java' is not defined" in desc or ("ReferenceError" in desc and "Java" in desc):
             return "missing_bridge_import"
+    if descriptions:
+        return "script_error"
     if send_count == 0:
         if detached_reason == "process-terminated":
             return "process_died"

@@ -39,14 +39,14 @@ Code execution ends the engagement. Once attacker bytes reach an interpreter, a 
 **Stack hints and the vector each suggests**
 | Signal | Vector |
 |---|---|
-| `X-Powered-By: Express` | Node/npm surface — prototype pollution → RCE chains |
-| `Server: nginx (ingress-nginx)` | Ingress annotation / path-field injection |
+| `X-Powered-By: Express` / `Next.js` | Node/npm prototype pollution or React Server Components (Flight) RCE |
+| `Server: nginx (ingress-nginx)` | Kubernetes `ingress-nginx` annotation / admission injection |
 | `X-Runtime: Ruby` | Rails ActiveStorage, RDoc, REXML, YAML gadgets |
 | `Content-Type: application/yaml` | SnakeYAML / Psych deserialization gadgets |
 | Editable syslog-ng / collectd / nomad config | Config injection (`program()` destination, exec plugin, template funcs) |
 | Internal-scope packages in bundles (`@company/*`) | Dependency confusion |
 
-**What to grep in a bundle**: `eval(userInput)`, `new Function(...)`, `fetch('/api/exec', {body: cmd})`, and custom scheme handlers assigned to `window.location`.
+**What to grep in a bundle**: `eval(userInput)`, `new Function(...)`, `Next-Action` server actions, `fetch('/api/exec', {body: cmd})`, and custom scheme handlers assigned to `window.location`.
 
 ## Detection Channels
 
@@ -223,7 +223,31 @@ curl -X POST http://target:8080/functionRouter \
   --data "x"
 ```
 
-The `new String[]{...}` array survives header quoting that would break `.exec("id")`. Any Spring route that feeds user input to `SpelExpressionParser` takes the same shape. See `spring_boot` and `ssti` (`*{7*7}` = Thymeleaf).
+The `new String[]{...}` array survives header quoting that would break `.exec("id")`. Any Spring route that feeds user input to `SpelExpressionParser` takes the same shape (see `ssti` for `*{7*7}` Thymeleaf / SpEL probes).
+
+### Next.js / React Server Components (Flight RCE, CVE-2025-55182 family)
+
+React 19 / Next.js App Router endpoints accept serialized **Flight** payloads via `POST` requests carrying `Next-Action` (or `rsc` / multipart form-data action payloads). Deserialization or prototype-chain gadgets inside Flight decoding can reach `Function` / `child_process` pre-auth:
+
+- **Discovery**: look for `X-Powered-By: Next.js`, `/_next/static/`, `Vary: RSC, Next-Router-State-Tree`, and `POST` routes with `Next-Action` headers.
+- **Triage**: check the React/Next.js version in client chunks or `cve_search`, and verify Flight error/deserialization behavior with bounded OAST/timing probes rather than destructive payloads.
+
+### Kubernetes Ingress-NGINX Injection (`IngressNightmare`, CVE-2025-1974 family)
+
+Where an attacker (or SSRF/compromised ServiceAccount) can submit `Ingress` objects to the `ingress-nginx` admission controller (`ValidatingWebhookConfiguration` / port 8443) or modify annotations (`nginx.ingress.kubernetes.io/auth-url`, `auth-tls-match-cn`, `mirror-target`, `configuration-snippet`):
+
+- Raw NGINX directives (`ssl_engine`, `load_module`, client-body temp-file references via `/proc/<pid>/fd/...`) execute inside the `ingress-nginx-controller` pod, which typically holds cluster-wide Secret read access (`kubernetes` skill).
+
+### PHP Filter Chains & PHP-CGI Argument Injection (No-Upload LFI → RCE)
+
+- **PHP Filter Chains**: when LFI reaches `include()`/`require()` with `php://` wrappers allowed (`?page=`), a chain of `php://filter/convert.iconv.*` filters can synthesize arbitrary PHP bytes in memory without an upload or writable log file. Verify `php://filter/convert.base64-encode/resource=...` works first, then escalate with a minimal `<?=` + `phpinfo()` / OAST beacon rather than a shell.
+- **PHP-CGI Windows Argument Injection (CVE-2024-4577 family)**: on Windows PHP-CGI under non-UTF-8 locales (e.g., Traditional/Simplified Chinese, Japanese), soft-hyphen (`%AD`) in query strings maps via Best-Fit to `-`, injecting PHP CLI flags:
+  `POST /index.php?%ADd+allow_url_include%3d1+%ADd+auto_prepend_file%3dphp://input` (load `argument_injection` for broader Windows Best-Fit patterns).
+
+### Node.js `vm` Escapes & `NODE_OPTIONS`
+
+- Untrusted JS evaluated inside `vm.runInNewContext` (or older `vm2`) is not a security boundary: escape via `this.constructor.constructor("return process")()` or host-object `Error.prepareStackTrace` / `Proxy` prototypes into `child_process`.
+- Any primitive that sets environment variables (`NODE_OPTIONS=--import=data:text/javascript,...` or `--require=/tmp/p.js`) or writes `package.json` turns a subsequent `node` invocation into RCE.
 
 ### args4j `@`-File Expansion → Arbitrary Read (Jenkins CVE-2024-23897 family)
 
@@ -298,8 +322,8 @@ Most reachable RCE has two parts: a way to **deliver attacker bytes** (SSRF, SQL
 | SQLi on privileged Postgres | `COPY FROM PROGRAM` shell-out | `sql_injection` |
 | Upload + traversal filename + MIME confusion | Webshell handler outside the upload filter | `insecure_file_uploads` |
 | Prototype pollution (lodash/mongoose merge) | `child_process.spawn` / `NODE_OPTIONS=--require` | `prototype_pollution` |
-| Signed-only ViewState + recovered machineKey | .NET deserializer gadget (`TypeConfuseDelegate`) | `aspnet` framework skill |
-| Unencrypted/default-key JSF ViewState (Mojarra client mode, MyFaces any mode) | Java deserializer gadget (ysoserial) | `jsf` framework skill |
+| Signed-only ViewState + recovered machineKey | .NET deserializer gadget (`TypeConfuseDelegate`) | `insecure_deserialization` |
+| Unencrypted/default-key JSF ViewState (Mojarra client mode, MyFaces any mode) | Java deserializer gadget (ysoserial) | `insecure_deserialization` |
 | XXE on PHP with `expect` extension | `expect://` stream wrapper | `xxe` |
 | Upload + phpinfo() leaking the tmp upload path | Include of the deleted-by-GC temp file | `path_traversal_lfi_rfi` |
 

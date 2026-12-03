@@ -6,74 +6,61 @@ triggers: "android, apk, androidmanifest, adb shell"
 
 # Testing Android Apps
 
-You are assessing an Android app that lives on an attached device or emulator: static review first, then runtime. The sandbox provides `adb`, `frida`/`frida-ps`, `objection`, `jadx`, `apktool`, `apksigner`, `zipalign`, and `aapt`.
+You are assessing an Android app on an attached device, emulator, or APK file: static review first, then runtime. Use Parrier's dedicated Android tools first — they resolve the device and workspace consistently:
 
-Where a purpose-built tool exists (`list_android_devices`, `adb`, `pull_apk`, `frida_ps`, `frida`), use it. Those resolve the device the same way every time, which `exec_command` does not guarantee. Reach for `exec_command` only for the gaps they leave.
+- `ensure_frida`, `frida_list_apps`, `frida_list_procs`, `frida_enumerate`, `frida_script`, `frida_spawn_hook`, `frida_attach`
+- `pull_apk`, `hermes_decompile`, `setup_android_proxy`
+- `proxy_status`, `proxy_list_requests`, `proxy_view_request`, `proxy_repeat_request`, `proxy_list_sitemap`
 
-Every finding you file ties back to OWASP MASVS/MASTG, and it scores only the impact you demonstrated. The severity rubric governs the number.
+Use `exec_command` for static analysis (`jadx`, `apktool`, `aapt`, `apksigner`, `zipalign`, `rg`, `radare2`, `objection` in the lab image) and `adb` commands not covered above. Never run `adb kill-server`, `adb start-server`, or `adb -a` — the adb server belongs to the host.
+
+Every finding ties back to **OWASP MASVS v2 / MASTG v2** (`MASVS-STORAGE`, `MASVS-CRYPTO`, `MASVS-AUTH`, `MASVS-NETWORK`, `MASVS-PLATFORM`, `MASVS-CODE`, `MASVS-RESILIENCE`) and scores only demonstrated impact.
 
 ## 0. Confirm the connection before anything else
 
-A run that starts with a silent device wastes everything after it. Two checks, in order:
+A run that starts with a silent device wastes everything after it. Check in order:
 
-- `list_android_devices`. You want a `device` line. `offline` and `unauthorized` are not devices.
-- `frida_ps`, passing `installed=true` to get the app list. A response here proves Frida actually reaches the device.
+1. `ensure_frida` — verifies root/device reachability and starts the pinned `frida-server` (idempotent).
+2. `frida_list_apps` — confirms Frida talks to the device and resolves the exact package ID.
 
-If the device list is empty, the host wiring is missing. Do not guess a serial and do not invent results. Record an `open_proof_gap` and state precisely what failed. Setup for both halves lives in `ANDROID.md`: a shared adb server on the host, and `frida-server` running on the device for dynamic work.
-
-Three environment variables carry the connection details:
-
-- `ADB_SERVER_SOCKET`: the shared adb server on the host. This is the default path.
-- `ANDROID_SERIAL`: the target serial, needed when several devices are attached.
-- `PARRIER_FRIDA_HOST`: switches Frida to network mode, e.g. `host.docker.internal:27042`. Leave it unset and you get USB mode (`-U`).
+If no device responds, do not guess a serial or invent results. Record `record_coverage(outcome="needs_follow_up")` explaining what failed. Connection wiring uses `ADB_SERVER_SOCKET` (default `tcp:host.docker.internal:5037`) and optional `PARRIER_ANDROID_DEVICE` when multiple devices are attached.
 
 ## Seeing and driving the UI
 
-Arrive at the screen you need (a login, a deep-linked activity, a payment flow) the way a user would: look, act, then verify what changed. Three tools cover it.
-
-**`android_screenshot`** returns the current screen as an image you can look at. It is one call, and you repeat it after each action. Every call also writes the PNG to `/workspace/.parrier-artifacts/screenshots/` as evidence. A text-only model cannot be shown that image, and for such a run `ui_dump` is the navigation surface; the screenshot is still written for the record.
-
-**`ui_dump`** returns the visible widgets as a compact list. Each entry carries `text`/`id`/`desc` and a `center` [x, y]. The tap coordinates you use come from here and nowhere else.
-
-**`adb`** performs the gestures. Separate per-gesture tools would add nothing:
+When you need to reach a screen (login, deep link, payment flow) on the lab image with `adb` available in `exec_command`:
 
 ```bash
-adb ["shell","input","tap","540","1200"]        # tap the center from ui_dump
-adb ["shell","input","swipe","540","1600","540","400","300"]  # scroll up
-adb ["shell","input","text","hunter2"]          # type into the focused field
-adb ["shell","input","keyevent","66"]           # keyevents: 66=ENTER, 4=BACK, 3=HOME, 187=RECENTS
-adb ["shell","am","start","-n","com.example.app/.LoginActivity"]  # jump to a screen
+adb shell uiautomator dump /sdcard/ui.xml && adb shell cat /sdcard/ui.xml
+adb shell input tap 540 1200
+adb shell input swipe 540 1600 540 400 300
+adb shell input text "example"
+adb shell input keyevent 66                 # 66=ENTER, 4=BACK, 3=HOME
+adb shell am start -n com.example.app/.LoginActivity
 ```
 
-The cycle is fixed: screenshot, dump to read coordinates, input, screenshot again. Re-dump after every action, because coordinates move when the layout changes underneath you.
+Re-dump the UI hierarchy after each action because coordinates shift when layouts change. If `adb` is not exposed in the stock image, drive flows via `frida_spawn_hook`/`frida_attach` (see `android_dynamic_frida`).
 
 ## 1. Acquiring the app
 
-Which target you have decides where you start.
-
-- APK file: it is already at `/workspace/android-apps/<name>.apk`. Install with `adb ["install","-r","/workspace/android-apps/<name>.apk"]`.
-- Installed package (`android://<pkg>`), or you want whatever sits on the device: run `pull_apk("<package>")`. It resolves the split APKs and copies them to `/workspace/pulled-apks/<package>/`.
-- Package discovery: `adb ["shell","pm","list","packages","-3"]` for third-party packages, `adb ["shell","pm","path","<package>"]` for one package's APK paths.
-
-Splits (base.apk plus split_config.*.apk) decode and reinstall as a set, so use `adb install-multiple`. A `.xapk` or `.apkm` is a zip of APKs; unpack it before doing anything else.
+- **APK target**: mounted read-only at `/targets/<name>.apk`. Copy to `/workspace/` before modifying, or install with `adb install -r /targets/<name>.apk`.
+- **Installed package (`android://<pkg>`)**: run `pull_apk(package="<pkg>")`. It pulls the base and split APKs into `apk/<pkg>/` with sha256 hashes and marks the base APK `primary`.
+- **Split APKs / bundles**: reinstall splits together with `adb install-multiple`. Unpack `.xapk` or `.apkm` archives before decoding.
+- **React Native / Hermes**: run `hermes_decompile` on the APK or `index.android.bundle` before manual static work.
 
 ## 2. Static review
 
-Run **`mobsf_static_scan` first**, against the in-sandbox APK path from section 1 (`apk_path`). It gives a MASVS/CWE-tagged baseline quickly: manifest, permissions, certificates, secrets, trackers, and the network security config. Read that output as **triage**. Confirm each interesting hit with jadx/apktool and with dynamic testing, and score only what you can demonstrate. MobSF has to be running for this (see `ANDROID.md`); when it is not, the tool says so clearly and you continue by hand.
-
 ### Decoding and decompiling
 
-The sandbox `jadx`, `apktool` and `mobsf_static_scan` are the static surface. Fully-automated static reverse passes no longer belong to a scan; those live in the standalone harness (the Oracle pass below).
+On the lab image (`./parrier.sh build-lab`), `jadx`, `apktool`, and `aapt` provide the static surface:
 
 ```bash
-# Decode resources + manifest (smali):
-apktool d -f -o /workspace/out/app /workspace/android-apps/app.apk
-# Decompile to Java for reading:
-jadx -d /workspace/out/app-java /workspace/android-apps/app.apk
-# Manifest + component/permission summary without a full decode:
-aapt dump badging /workspace/android-apps/app.apk
-aapt dump xmltree /workspace/android-apps/app.apk AndroidManifest.xml
+apktool d -f -o /workspace/out/app /targets/app.apk
+jadx -d /workspace/out/app-java /targets/app.apk
+aapt dump badging /targets/app.apk
+aapt dump xmltree /targets/app.apk AndroidManifest.xml
 ```
+
+If `jadx`/`apktool` are unavailable on a stock image, do not `apt`/`pip` install inside `exec_command`; rely on `pull_apk`, `hermes_decompile`, `unzip`/`strings`, and dynamic `frida_*` analysis, and note the static-tool gap in coverage.
 
 ### Two static approaches: choose by the question
 
@@ -94,11 +81,15 @@ Call `record_coverage` for each surface, clean results included.
 - **Manifest**: `android:debuggable`, `android:allowBackup`, `usesCleartextTraffic`, `minSdkVersion`/`targetSdkVersion`, custom permissions.
 - **Network security config** (`res/xml/network_security_config.xml`): is cleartext allowed, what are the trust anchors, are user CAs trusted (this decides the proxying work below), is pinning declared.
 - **Secrets**: `gitleaks detect --no-git -s /workspace/out/app-java`, `trufflehog filesystem /workspace/out/app`, then grep for cloud creds, API keys, signing/debug flags, and hardcoded endpoints.
-- **Exported components**: providers, receivers, services, activities marked `exported="true"` or carrying an intent-filter, with no permission attached. Other apps can reach all of it. Exercise them with `adb ["shell","am","start"/"startservice"/"broadcast", ...]`, and `content query`/`call` for providers (IDOR, path traversal, SQLi in a ContentProvider).
-  - **Triage the set, do not deep-test it.** Large apps export 100+. Enumerate every one, then deep-test only the higher-risk entries: exported with no permission or only a `normal`-level one, especially with an intent-filter or ones that take external input/data. Stop deep component testing around 10 unless a concrete finding justifies more, and record the remainder as one grouped coverage entry marked `needs_follow_up`, never `no_issue_found`. Keep budget in reserve for reports and `finish_scan` (`agent_finish` in a subagent). A finished report beats extra breadth.
-- **Deep links / `intent://`**: exported activities that parse a URL. Try open redirect, WebView takeover, unvalidated intents.
-- **Crypto and storage**: keys and IVs baked into the binary, ECB, a weak PRNG, writes to `SharedPreferences`/SQLite/external storage that anything can read.
-- **WebView**: `setJavaScriptEnabled`, `addJavascriptInterface`, `setAllowFileAccess`, and `loadUrl` fed input an attacker can shape.
+- **Exported components (`MASVS-PLATFORM`)**: providers, receivers, services, activities marked `exported="true"` or carrying an intent-filter with no signature-level permission. Exercise them with `adb shell am start`/`startservice`/`broadcast` and `adb shell content query`/`call` for ContentProviders (SQLi in projection/selection, path traversal in `openFile`, IDOR).
+  - **Triage the set, do not deep-test it.** Large apps export 100+. Enumerate every one, then deep-test only the higher-risk entries: exported with no permission or only a `normal`-level one, especially with an intent-filter or external input. Stop deep component testing around 10 unless a concrete finding justifies more, and record the remainder as one grouped coverage entry marked `needs_follow_up`, never `no_issue_found`.
+- **FileProvider & URI permissions (`MASVS-PLATFORM`)**: inspect `res/xml/*paths*.xml` for overly broad `<root-path>`, `<files-path path=".">`, or `<external-path>` combined with `grantUriPermissions="true"`. Check whether an exported activity/receiver reflects an attacker-supplied `Intent` with `FLAG_GRANT_READ_URI_PERMISSION` / `FLAG_GRANT_WRITE_URI_PERMISSION` (intent redirection → arbitrary internal file read/overwrite).
+- **PendingIntent mutability (`MASVS-PLATFORM`)**: grep for `PendingIntent.FLAG_MUTABLE` paired with implicit or empty base `Intent`s passed to third-party components or notifications. A receiver holding a mutable `PendingIntent` can fill in component/extras and execute with the sender's permissions.
+- **Deep links & App Links (`MASVS-PLATFORM`)**: verify `android:autoVerify="true"` and `/.well-known/assetlinks.json` for `https://` App Links; test custom schemes (`myapp://`) and `intent://` URIs for open redirect, OAuth token/code theft, and unvalidated routing into internal WebViews or activities.
+- **WebView (`MASVS-PLATFORM`)**: check `setJavaScriptEnabled(true)`, `addJavascriptInterface` (verify origin checks and exposed methods), `WebMessageListener` origin allowlists, `setAllowFileAccess(true)`, `setAllowFileAccessFromFileURLs(true)`, `setAllowUniversalAccessFromFileURLs(true)`, and `onReceivedSslError` calling `handler.proceed()`.
+- **Auth & Biometrics (`MASVS-AUTH`)**: check `BiometricPrompt` — event-only authentication (boolean `onAuthenticationSucceeded` callback with no `CryptoObject` bound to Android Keystore) can be bypassed at runtime via Frida, whereas Keystore-backed `CryptoObject` enforces hardware-gated key release.
+- **Crypto & storage (`MASVS-CRYPTO`, `MASVS-STORAGE`)**: hardcoded keys/IVs, ECB mode, weak PRNG, unencrypted `SharedPreferences`/SQLite/external storage, and Android Keystore misuse (`setUserAuthenticationRequired` omitted, `PURPOSE_ENCRYPT` without integrity).
+- **Android 14–15 APEX Conscrypt CA store (`MASVS-NETWORK`)**: on Android 14+, system trust anchors live inside the Conscrypt APEX (`/apex/com.android.conscrypt/cacerts`), not only `/system/etc/security/cacerts`. `setup_android_proxy` handles rooted CA installation; if TLS still fails, inspect `network_security_config.xml` and escalate to `frida_script(mode="unpin")` / `native_unpin` / `flutter_unpin`.
 
 ## 3. Sending app traffic through the proxy (request review)
 
@@ -142,73 +133,19 @@ Where `frida-server` is unreachable, `objection patchapk -s /workspace/android-a
 
 ## 5. Frida-driven dynamic work
 
-Dynamic instrumentation assumes the rooted emulator with `frida-server` running on it.
+Use Parrier's dedicated Frida tools (`ensure_frida`, `frida_enumerate`, `frida_script`, `frida_spawn_hook`, `frida_attach`) rather than shelling out to `frida` manually — they compile against `frida-java-bridge` / `frida-objc-bridge` (required on Frida 17) and return structured JSON with `error_class` diagnostics. Full recipes live in `android_dynamic_frida`.
 
-```bash
-# The Android image pre-stages a matching frida-server for the emulator ABI at
-# /home/pentester/tools/frida-server-x86_64. If it is missing, or the ABI/version
-# differs, download frida-server-$(frida --version)-android-<abi>.xz from GitHub
-# (check the device ABI with: adb shell getprop ro.product.cpu.abi).
-adb ["push","/home/pentester/tools/frida-server-x86_64","/data/local/tmp/frida-server"]
-adb ["shell","su","-c","chmod 755 /data/local/tmp/frida-server && /data/local/tmp/frida-server &"]
-```
-
-Instrumentation then goes through the `frida` tool. It defaults to `spawn`, hooking from process start, which early hooks such as a pinning bypass require. Script output (`console.log`, `send()`) comes back to you in the tool result.
-
-```javascript
-// SSL pinning + trust-manager bypass (pass as the `script`, spawn the package)
-import Java from 'frida-java-bridge';   // required on frida 17: Java is not a global
-Java.perform(function () {
-  try {
-    var X509TM = Java.use('javax.net.ssl.X509TrustManager');
-    var SSLContext = Java.use('javax.net.ssl.SSLContext');
-    var TM = Java.registerClass({
-      name: 'com.parrier.TM',
-      implements: [X509TM],
-      methods: {
-        checkClientTrusted: function () {},
-        checkServerTrusted: function () {},
-        getAcceptedIssuers: function () { return []; }
-      }
-    });
-    var init = SSLContext.init.overload(
-      '[Ljavax.net.ssl.KeyManager;', '[Ljavax.net.ssl.TrustManager;',
-      'java.security.SecureRandom');
-    init.implementation = function (km, tm, sr) {
-      init.call(this, km, [TM.$new()], sr);
-      send('SSLContext.init patched');
-    };
-    send('pinning bypass installed');
-  } catch (e) { send('bypass error: ' + e); }
-});
-```
-
-Working notes:
-
-- Prove the app answers before anything else: `frida("com.example.app", script="send(\"alive\");")`.
-- Hand-rolling a bypass is usually wasted effort. Take a maintained multi-pinning script (find the newest with `web_search`); OkHttp, Conscrypt, Cronet, and Flutter each pin by a different mechanism. Once it loads, go back to `list_requests`.
-- Fast wins sit in `objection -g <pkg> explore`: `android sslpinning disable`, `android root disable`, keystore/clipboard monitors, `memory search`.
-- Hooks that prove impact: local storage APIs, crypto calls, IPC handlers, WebView URLs, auth/JWT logic.
+- **Start with canned modes (all 11)**: `frida_script(mode="unpin")` for Java/OkHttp/Conscrypt pinning, `mode="native_unpin"` for BoringSSL/Cronet, `mode="flutter_unpin"` for Flutter's `libflutter.so`, `mode="bypass"` for root/`System.exit` checks, `mode="http_capture"` for OkHttp traffic, `mode="trace"` for `class!method` tracing, plus five MASVS audit modes: `crypto` (`Cipher`/`SecretKeySpec`/`IvParameterSpec`/`Mac`/`MessageDigest`), `storage` (`SharedPreferences`/`SQLiteDatabase`/SQLCipher/`KeyGenParameterSpec`/`ClipboardManager`), `biometric` (`BiometricPrompt` `CryptoObject` check + event-only bypass proof), `webview` (`WebView` `loadUrl`/`addJavascriptInterface`/`evaluateJavascript`/`WebSettings`/`shouldOverrideUrlLoading`), and `ipc` (Activity `startActivity`/broadcast/service/`Intent.parseUri`/`ContentResolver`).
+- **Compose modes in one session**: pass comma-separated modes — e.g. `frida_script(mode="bypass,unpin")` or `mode="bypass,unpin,http_capture"` — to compile multiple canned scripts into a single session so root bypass and unpinning/capture stack inside one spawn window.
+- **Confirm traffic**: after unpinning, inspect captured requests via `proxy_list_requests` / `proxy_view_request` and replay mutations with `proxy_repeat_request`.
+- **High-value dynamic checks**: when an app wraps standard Android APIs, follow up the canned `storage`, `crypto`, `biometric`, `ipc`, and `webview` modes with targeted `frida_spawn_hook`/`frida_attach` scripts for custom Keystore aliases, deep-link parsers, or JS bridge handlers.
 
 ## 6. Scope boundaries
 
-The authorized target is the app **package**. Backend URLs are in scope only when they were listed as targets separately; an app calling a backend does not authorize testing that backend. Device-side issues (exported components, insecure storage, pinning, secrets inside the APK) are always in scope, because they belong to the app itself.
-
-## The Oracle pass (reverse-only runs)
-
-An **Oracle pass** is APK reverse-engineering with no live testing. Its deliverable is intel, not vulnerabilities. Work through the APK statically with the in-scan tools (the sandbox `jadx`/`apktool`, manifest reading), then put EVERYTHING usable into `write_oracle`:
-
-- **secrets**: API keys, tokens, passwords, crypto keys, OAuth client secrets, Firebase config, webhook URLs baked into the app, each with the class/resource it came from;
-- **endpoints**: every backend URL the app can reach (REST, GraphQL, WebSocket, Firebase, push), plus whatever auth hints the code reveals;
-- **components**: content providers, exported activities/services/receivers, deeplinks/schemes, and URLs from the manifest;
-- **technologies**: libraries and SDKs (manifest, dependencies, native libs), and anything else that shapes the backend attack surface, under `notes`.
-
-Call `write_oracle` again whenever the picture improves; the last call wins. Finish with `finish_scan` and hand over an executive summary of the app's attack surface. Attacking the endpoints is NOT part of this pass; the user starts a separate pentest from the Oracle afterwards.
+The authorized target is the app **package**. Backend URLs are in scope only when listed as targets separately; an app calling a backend does not authorize testing that backend. Device-side issues (exported components, insecure storage, pinning, secrets inside the APK, WebView/Intent/FileProvider flaws) are always in scope.
 
 ## Filing results
 
-Confirmed issues go to `create_vulnerability_report`. Where the proxy validated a finding, put its `list_requests` ids into `http_exchange_ids`.
-
-Always attach the artifact behind the claim: the decompiled location, the Frida output showing the bypass, or the request/response pair. If you patched the APK to test, say plainly that the repackaged build was your instrumentation and not the shipped app.
-
-`/workspace` disappears when the scan ends. A filtered set of files (Frida `*.js`, PoC `*.py`, screenshots, disassembly, logs) is harvested into the run dir first. If a final PoC must survive, put it under `/workspace/.parrier-artifacts/`, where everything is always kept with the run.
+- Confirmed issues with proof go to `record_finding` (or `record_lead` first, then `confirm_finding` + `record_impact` for medium+ findings). Cite Caido request IDs from `proxy_list_requests` / `proxy_view_request` in evidence.
+- Always attach the artifact behind the claim: the decompiled class/method, the Frida output showing the bypass, or the request/response pair. If you repackaged the APK to instrument it, state plainly that the patched build was your instrumentation and not the shipped app.
+- Record tested and untested surfaces with `record_coverage` (including `needs_follow_up` when root, lab tools, or credentials are absent).

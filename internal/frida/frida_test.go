@@ -111,6 +111,7 @@ func TestDriverErrorClassMapping(t *testing.T) {
   d.classify_failure("compile failed: SyntaxError"),
   d.classify_session(["com.x.ClassNotFoundException: y"], None, 5),
   d.classify_session(["ReferenceError: 'Java' is not defined"], None, 5),
+  d.classify_session(["TypeError: not a function"], None, 0),
   d.classify_session([], "process-terminated", 0),
   d.classify_session([], None, 0),
   d.classify_session([], None, 4),
@@ -122,7 +123,7 @@ func TestDriverErrorClassMapping(t *testing.T) {
 	got := strings.Fields(strings.TrimSpace(string(out)))
 	want := []string{
 		"device_unreachable", "process_not_running", "package_not_found", "compile_error",
-		"class_not_loaded", "missing_bridge_import", "process_died", "no_messages", "None",
+		"class_not_loaded", "missing_bridge_import", "script_error", "process_died", "no_messages", "None",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)

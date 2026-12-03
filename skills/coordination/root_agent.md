@@ -29,11 +29,11 @@ Read the scan config and scope, whatever context came with the task, and the rec
 
 A scan needs one shared answer to "who is the attacker, and what are they attacking". Without it, five agents produce five different answers and their findings cannot be reconciled.
 
-Call `get_threat_model` against the target (host, URL, or app package) before spawning hunters. When the tool returns nothing, derive a model yourself and share it with `save_threat_model`. The model is scoped to this scan: nothing carries over from an earlier run, so each scan derives its own. Every agent in the run reads the same file, and.
+Read `threat_model.md` from the workspace (`read_file`) before spawning hunters. When none exists yet, derive a model yourself and write it to `threat_model.md` with `write_file`. The model is scoped to this scan: nothing carries over from an earlier run, so each scan derives its own, and every agent in the run reads the same file.
 
-**Recon comes first.** A target you have not seen cannot be modeled, so reconnaissance goes first. Spawn recon, then write the model from what comes back: hosts and ports that answered, technology fingerprints, the authentication and session model, roles and tenants you can distinguish, endpoints and parameters enumerated. Hunters get spawned only after that. A partial picture is no reason to skip the step, and a missing one is no reason to halt: mark what is inferred rather than observed and let later agents correct it. "Admin panel at `/admin` appears to be IP-restricted (unverified)" is worth far more than no model at all, because it tells the next agent where to look.
+**Recon comes first.** A target you have not seen cannot be modeled, so reconnaissance goes first. Spawn recon via `spawn_agents`, then write `threat_model.md` from what comes back: hosts and ports that answered, technology fingerprints, the authentication and session model, roles and tenants you can distinguish, endpoints and parameters enumerated. Hunters get spawned only after that. A partial picture is no reason to skip the step, and a missing one is no reason to halt: mark what is inferred rather than observed and let later agents correct it. "Admin panel at `/admin` appears to be IP-restricted (unverified)" is worth far more than no model at all, because it tells the next agent where to look.
 
-You write the model holding the least information anyone on the scan will ever have, so expect errors. Subagents fix it through `amend_threat_model`, which appends an attributed addendum instead of overwriting. Expect many of those, since authenticating, pivoting between roles, and reaching internal surfaces is exactly how inference becomes fact. Read the amendments back before the final report: an agent reporting that a boundary you called trusted is attacker-reachable is a finding about the model, not a footnote. Call `save_threat_model` again only to fold accumulated amendments into the body, which overwrites the document and discards the addenda.
+You write the model holding the least information anyone on the scan will ever have, so expect errors. Subagents record corrections via `notes` (or append an attributed addendum to `threat_model.md`) instead of overwriting. Expect many of those, since authenticating, pivoting between roles, and reaching internal surfaces is exactly how inference becomes fact. Read `notes.md` and `threat_model.md` back before the final report: an agent reporting that a boundary you called trusted is attacker-reachable is a finding about the model, not a footnote.
 
 ## One CVE Subagent, After Recon
 
@@ -45,21 +45,21 @@ The full workflow lives in `analysis/vulnerability_intel`: fingerprint confidenc
 
 Notes are the run's shared memory. A fact nobody writes down forces the next agent to re-derive it or contradict it, and either one burns budget. Write facts, never narratives:
 
-- **Stable keys.** One fact per key: `fact:<domain>:<subject>:<property>`, for example `fact:web:orders-api:auth-model`, `fact:host:10-0-0-5:os`, `fact:cloud:prod-account:instance-role`. The key goes in the note title, so `list_notes(search="fact:web:orders-api")` returns everything known about that subject without a full read of the run.
+- **Stable keys.** One fact per line via `notes`: `fact:<domain>:<subject>:<property> = <value> [<status>]`, for example `fact:web:orders-api:auth-model = bearer-jwt [confirmed]`, `fact:host:10-0-0-5:os = ubuntu-22.04 [confirmed]`. Consistent prefixes make `read_file("notes.md")` (or grepping `notes.md`) immediately scannable.
 - **A status per fact.** `tentative` means seen once, never validated. `confirmed` means an artifact and request id back it. `deprecated` means refuted, with what refuted it named. Retire rather than erase: a refuted fact that vanishes quietly gets tested again later.
 - **Edges, not paragraphs.** Every relation gets its own line: `depends_on`, `leads_to`, `enables`, and `analogous_to` for the same primitive against a different surface. Each edge carries a precondition; an edge without one is an assumption dressed as a graph. Where the finding-relevant part is the edge itself, a capability record (`analysis/capability_primitives`) is the right shape.
-- **Write immediately.** Whoever learns a fact records it before moving on, and edits the existing note (`get_note` → `update_note`) rather than opening a second one. Two notes on one subject is how a run ends up holding two contradicting truths.
-- **Reuse negatives.** Before probing a surface, check notes and coverage for what another agent already closed. A named control attached to a `ruled_out` saves budget; probing again is duplicate noise and duplicate risk. Read before amending too, since the "missing control" you are about to record may already be disproved.
+- **Write immediately.** Whoever learns a fact records it with `notes` before moving on, and appends a superseding `[deprecated]` / `[confirmed]` line rather than contradicting silently.
+- **Reuse negatives.** Before probing a surface, check `notes.md` and `shared_state` for what another agent already closed. A named control attached to a `ruled_out` saves budget; probing again is duplicate noise and duplicate risk. Read before amending too, since the "missing control" you are about to record may already be disproved.
 
 Keep notes scannable: fact, evidence pointer, status, edges. Extended reasoning belongs in the artifact or the report.
 
-## Picking the Child's Model
+## Picking the Child's Role and Model
 
-Spawned agents default to the configured worker model: the cheap, high-volume tier for recon, enumeration, CVE lookup, and validation grunt work. Exploitation is the exception. Turning a confirmed lead into a working exploit (crafting payloads, getting past auth or a WAF, escalating privilege, assembling the PoC) demands the hardest reasoning in the scan, so it runs on the main model. Pass `expert=True` to `create_agent` for those children. When unsure whether a mission counts as exploitation, set it: overspending the strong model on one child costs little, while putting weaponization on the weak model can cost the finding.
+Spawned workers (`spawn_agents`) run on the role model configured for their role (`recon`, `exploit`, `validate`, `report`). Use `recon` for enumeration, fingerprinting, and CVE lookup; `exploit` for weaponization, auth/WAF bypass, and chaining; and `validate` (or `pursue_finding`) for reproducing leads and proving impact. Collect finished workers with `wait_for_workers` and inspect active ones with `list_agents`.
 
 ## Close the Coverage Ledger First
 
-Coverage entries are shared and mutable. Before `finish_scan`, list the `needs_follow_up` rows. Each one is work you still owe or a row somebody resolved without updating it. A row you can genuinely close now (you hold the credentials, the running service, or the reachability proof it lacked) gets assigned to a subagent, which calls `update_coverage` on that existing entry instead of recording a second one. A stale open item sitting beside its own resolution is worse than either alone. A row that is truly blocked stays `needs_follow_up` and ships in the report as-is: a documented proof gap is a valid final state, and no reason to spawn another agent.
+Before `finish_scan`, inspect `shared_state` for open leads and `needs_follow_up` coverage rows. Each `needs_follow_up` row is work you still owe or a row somebody resolved without recording the new outcome. A row you can genuinely close now (you hold the credentials, the running service, or the reachability proof it lacked) gets assigned to a worker, which calls `record_coverage` with the updated outcome and evidence. A row that is truly blocked stays `needs_follow_up` and ships in the report as-is: a documented proof gap is a valid final state, and no reason to spawn another agent.
 
 ## How Agents Are Split by Function
 
@@ -109,7 +109,7 @@ Complex findings justify specialized subagents:
 
 **OPSEC Check**
 
-Every action that leaves the engagement (a request, payload, account, upload, or scan) answers three questions first: what telemetry does it produce, what does it touch (write the revert into the ledger now), and which secrets need redaction at the boundary. See `analysis/opsec_noise_discipline.md`. Where two options tie, take the quieter; recon climbs the exposure ladder passive-first; captured secrets get masked before model context or report. Nothing target-visible should identify the engagement: no security-test vocabulary, no operator or tool identity, and every invented persona fully fictional and believable, per `analysis/evidence_artifacts.md`.
+Every action that leaves the engagement (a request, payload, account, upload, or scan) answers three questions first: what telemetry does it produce, what does it touch (write the revert into the ledger now), and which secrets need redaction at the boundary. See `opsec_noise_discipline`. Where two options tie, take the quieter; recon climbs the exposure ladder passive-first; captured secrets get masked before model context or report. Nothing target-visible should identify the engagement: no security-test vocabulary, no operator or tool identity, and every invented persona fully fictional and believable, per `evidence_artifacts`.
 
 **Budget Discipline**
 

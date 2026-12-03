@@ -13,7 +13,7 @@ The rules below govern how a candidate gets closed. They bind every source of ca
 
 There are three. Nothing else qualifies, and "I lost interest" is not among them.
 
-**1. `confirmed`.** You hold a working PoC. Use `create_vulnerability_report`.
+**1. `confirmed`.** You hold a working PoC. Use `record_finding` (or `confirm_finding` to promote a lead).
 
 **2. `ruled_out`.** A **specific control** makes the code safe; you can name it, locate it, and demonstrate that it intercepts the attacker's path. "Specific" means this sentence completes with real detail: *"`<control>` at `<file:line or observed behavior>` `<does what>` ahead of `<sink>`, on every path an attacker can reach — that is why this is safe."* Until that sentence completes, the state is not `ruled_out`.
 
@@ -55,7 +55,7 @@ A closing judgment has value only when written down, for every surface you touch
 
 Record findings and nothing else, and nobody reading the run can separate reviewed-and-cleared ground from ground nobody opened.
 
-The ledger is shared and mutable, so closure is not permanent. If you hold the credentials, the running service, or the reachability proof that another agent's `needs_follow_up` was missing, settle it through `update_coverage` rather than appending a duplicate row. Spawning an agent to chase an individual open item wastes effort too: a proof gap that makes it into the final report is a valid end state, not unfinished work. Reversal works as well. Find a path that a `ruled_out` control fails to cover and that entry goes back to `reported` or `needs_follow_up`, with the reason in `evidence`. History is kept, so a correction costs nothing while an uncorrected record costs a finding.
+The ledger is shared and mutable, so closure is not permanent. If you hold the credentials, the running service, or the reachability proof that another agent's `needs_follow_up` was missing, settle it through `record_coverage` with the updated outcome and evidence. Spawning an agent to chase an individual open item wastes effort too: a proof gap that makes it into the final report is a valid end state, not unfinished work. Reversal works as well. Find a path that a `ruled_out` control fails to cover and that entry goes back to `reported` or `needs_follow_up`, with the reason in `evidence`. History is kept, so a correction costs nothing while an uncorrected record costs a finding.
 
 ## Grounds That Do Close a Candidate
 
@@ -68,7 +68,7 @@ A negative control makes any `ruled_out` considerably stronger. Send the payload
 
 ## Four Checks Before a Report
 
-Run these over every finding before `create_vulnerability_report`:
+Run these over every finding before `record_finding` / `confirm_finding`:
 
 1. **Argue the other side.** Build the best case that it is not exploitable, or is milder than you think. Look for a guard you missed, a deployment fact that narrows it, a precondition you glossed over.
 2. **Write the result into `counterevidence`.** If a real constraint exists, name it and say why it does not neutralize the issue. If nothing turned up, list the search: "checked for input validation, WAF, and authorization checks on this path, authenticated and unauthenticated" rather than "none".

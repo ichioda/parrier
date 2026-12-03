@@ -261,7 +261,7 @@ writes documentation.
 ## Reporting
 
 No CVE and no vulnerable installed version exist here. File it with
-`create_vulnerability_report`, and only after the core condition that applies has
+`record_finding`, and only after the core condition that applies has
 been verified in full.
 
 A registry lookup, or a bare `404`, is evidence about a candidate, not a working

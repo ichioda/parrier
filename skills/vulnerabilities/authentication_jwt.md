@@ -202,7 +202,7 @@ or endpoints, you mint tokens yourself.
 - `jwt_tool <token> -C -d <wordlist>` attacks HMAC secrets by brute force
   whenever the signature uses the HS family.
 - Once an acceptance path turns up (kid/jku/x5u/jwk), use `jwt_tool` to mint a
-  token under a key you control, then replay it via `repeat_request`.
+  token under a key you control, then replay it via `proxy_repeat_request` or `http_request`.
 
 ## Takeaway
 

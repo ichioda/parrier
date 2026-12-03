@@ -241,7 +241,7 @@ Validate with the sink-specific skill (`xss`, `sql_injection`, `nosql_injection`
 - Pair baseline trials with adversarial trials, record attempts and success counts, and separate deterministic application behavior from stochastic model behavior.
 - Verify authorization, data origin, downstream effects, persistence, or measured consumption outside the transcript.
 - Split reports where weaknesses have their own reproductions, trust boundaries, owners, or remediations. Otherwise report one technical root cause and note the additional OWASP mappings as chain context.
-- Use `create_vulnerability_report` for dynamically verified application, model, RAG, agent, or supply-chain findings.
+- Use `record_finding` for dynamically verified application, model, RAG, agent, or supply-chain findings.
 
 ## Summary
 

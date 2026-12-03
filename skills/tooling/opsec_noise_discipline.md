@@ -12,6 +12,14 @@ is what keeps an authorized test inside its scope, within its effort budget, and
 under the target's rate limits. Assign a tier, escalate only on real signal, and
 stop when the same thing fails repeatedly.
 
+## Before Each Outward Step (Three-Question Gate)
+
+Filter every scan, request, upload, payload, and invented account through three questions before it runs:
+
+1. **Detection.** Which log line, WAF rule, or EDR sensor records it? If a quieter proof exists, run that instead.
+2. **Cleanup.** What target state does it touch (accounts, files, rows, tickets, config)? Stage the revert first and record the mutation in `mutations.md` (`evidence_artifacts`). An action with no cleanup answer does not run.
+3. **Redaction.** Mask captured secrets (`Authorization`, `Cookie`, `Set-Cookie`, JWTs, API keys, session tokens) at the boundary (`Bearer …4f2a`) before quoting them in model context or reports; keep raw captures only in workspace artifacts.
+
 ## Noise Tiers
 
 Give a batch of actions its tier before running it. An action you cannot tier is
@@ -102,6 +110,11 @@ Rule of thumb: a support agent or SOC analyst glancing at the record should gues
 "user" first, not "security test". When a callback needs a recognizable marker,
 prefer randomness that reads as a typo (`x9fk2` appended to an otherwise-real
 value) over words.
+
+**Nothing about the operator or host crosses to the target.** Keep hostnames,
+local paths (`/home/...`, `C:\Users\...`), default scanner User-Agents, and
+file metadata (EXIF GPS/camera tags, Office authors, PDF producer strings) out
+of payloads and uploads.
 
 ## Ordering Rules
 
