@@ -81,7 +81,8 @@ type gateModel struct {
 	maxChars   int
 	textOnly   int
 	// carried is operator text already delivered; prepare replays it each call.
-	carried    []string
+	// Touched only from the agent's loop goroutine.
+	carried    []carriedText
 	historyMu  sync.Mutex
 	history    []*schema.Message
 	compaction bool
@@ -193,6 +194,13 @@ func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 	}
 	if g.turnLimitReached() {
 		return nil, ErrAgentTurnLimit
+	}
+	// Gate before prepare drains: a paused agent must not claim delivery of
+	// text the model has not read. The loop below re-gates each retry.
+	if g.ctrl != nil {
+		if err := g.ctrl.GateFor(ctx, g.agentID); err != nil {
+			return nil, err
+		}
 	}
 	input := g.prepare(in)
 	if g.privacy != nil {
@@ -335,17 +343,35 @@ func (g *gateModel) register(ctx context.Context) (context.Context, func()) {
 	return g.ctrl.RegisterFor(ctx, g.agentID)
 }
 
+// carriedText is delivered operator text and len(in) when it was first given.
+type carriedText struct {
+	at   int
+	text string
+}
+
 func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 	out := in
 	g.limitMu.Lock()
 	g.turns++
 	g.limitMu.Unlock()
 	// Operator text drained on earlier calls: the agent loop's own state never
-	// saw it, so replay it or the agent forgets the instruction next turn.
+	// saw it, so replay each piece at the position it was first given (inside
+	// the cached prefix, never as the newest message).
 	if len(g.carried) > 0 {
-		out = append(append([]*schema.Message(nil), out...),
-			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(g.carried, "\n\n")))
+		replay := make([]*schema.Message, 0, len(out)+len(g.carried))
+		replay = append(replay, out...)
+		for n, c := range g.carried {
+			at := c.at + n // earlier replays already shifted the tail by n
+			if at > len(replay) {
+				at = len(replay)
+			}
+			replay = append(replay, nil)
+			copy(replay[at+1:], replay[at:])
+			replay[at] = schema.UserMessage("[USER INSTRUCTION] " + c.text)
+		}
+		out = replay
 	}
+	base := len(in)
 	var extra []string
 	var operator []string
 	applied := 0
@@ -376,7 +402,7 @@ func (g *gateModel) prepare(in []*schema.Message) []*schema.Message {
 			schema.UserMessage("[USER INSTRUCTION] "+strings.Join(extra, "\n\n")))
 	}
 	if len(operator) > 0 {
-		g.carried = append(g.carried, operator...)
+		g.carried = append(g.carried, carriedText{at: base, text: strings.Join(operator, "\n\n")})
 		if g.emit != nil {
 			g.emit(events.NewInstructionDelivered(g.agentID, len(operator)))
 		}
