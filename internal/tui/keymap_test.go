@@ -322,7 +322,7 @@ func TestCtrlPNotice(t *testing.T) {
 	r.sup = sup
 	r.poll(true)
 	r.Update(teaKey("ctrl+p"))
-	if len(r.notices) == 0 || !strings.Contains(r.notices[len(r.notices)-1].Text, "in-flight call cancelled") {
+	if len(r.notices) == 0 || !strings.Contains(r.notices[len(r.notices)-1].Text, "in-flight call is cancelled") {
 		t.Fatalf("ctrl+p notice = %+v", r.notices)
 	}
 }

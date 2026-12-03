@@ -242,7 +242,7 @@ func TestDetailEnterOpensAndCopies(t *testing.T) {
 	r := runningFixture(t, 120, 34, events.NewFinding(events.FindingRecorded{ID: "v1", Title: "XSS", Severity: "high", AgentName: "recon"}))
 	r.poll(true)
 	r.ta.SetValue("")
-	r.focus = paneInput
+	r.focus = paneTranscript // with the prompt focused, o is text
 	r.detailTab, r.detailIndex, r.detailFocus = detailVulns, 0, false
 	r.Update(tea.KeyPressMsg{Code: 'o'})
 	if !r.detail.open {
