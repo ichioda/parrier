@@ -691,3 +691,37 @@ func TestRailFindingSuffix(t *testing.T) {
 		t.Fatal("pluralFindings")
 	}
 }
+
+func TestTranscriptThinkingTailUsesClock(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentMessage("lead", "starting"),
+	)
+	snap := st.Snapshot()
+	now := time.Now().Add(125 * time.Second)
+	if d, ok := snap.Thinking("lead", now); !ok || d < 125*time.Second {
+		t.Fatalf("Thinking = %v,%v", d, ok)
+	}
+	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "lead", Now: now})
+	if !strings.Contains(dump, "thinking… 2m") || strings.Contains(dump, "125s") {
+		t.Fatalf("tail not on clock():\n%s", dump)
+	}
+}
+
+func TestCardTotalsViaApply(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1, events.NewRunFinished(events.FinishCompleted, "done", 1000,
+		&events.Totals{SpentUSD: 1, InputTokens: 80000, CachedInputTokens: 30000, CacheHitPct: 37.5}))
+	var card []string
+	for _, l := range renderFinishedCard(st.Snapshot(), newTheme(true), renderOpts{Width: 100}, "/x") {
+		card = append(card, l.Text)
+	}
+	c := stripANSI(strings.Join(card, "\n"))
+	for _, want := range []string{"80.0k in", "30.0k cached (38%)"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("missing %q:\n%s", want, c)
+		}
+	}
+}

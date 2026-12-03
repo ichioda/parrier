@@ -488,7 +488,7 @@ func renderTranscript(snap Snapshot, th theme, opt renderOpts) []Line {
 			if len(out) > 0 {
 				out = append(out, Line{Text: ""})
 			}
-			elapsed := fmt.Sprintf(" %.0fs", max(d.Seconds(), 0))
+			elapsed := " " + clock(d)
 			out = append(out, Line{
 				Text: th.dimItalic.Render(spin + " thinking…" + elapsed),
 				Lane: LaneActivity, Agent: opt.ViewAgent,

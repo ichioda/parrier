@@ -1590,7 +1590,7 @@ func (m *model) modelChoice() string {
 func (m *model) launchLine(res TargetResult) string {
 	budget := "unbudgeted"
 	if m.capEffective() {
-		budget = fmt.Sprintf("budget: $%.2f", m.budget)
+		budget = "budget: " + formatUSD(m.budget)
 	}
 	return fmt.Sprintf("target: %s (mode: %s) · model: %s · %s · posture: %s%s · enter to launch",
 		res.Target, res.Mode, m.modelChoice(), budget, m.posture, m.launchTags())
@@ -2190,9 +2190,9 @@ func (m *model) budgetLabel() string {
 		return "unbudgeted"
 	}
 	if !m.capEffective() {
-		return fmt.Sprintf("$%.2f (unbudgeted · no prices set)", m.budget)
+		return formatUSD(m.budget) + " (unbudgeted · no prices set)"
 	}
-	return fmt.Sprintf("$%.2f", m.budget)
+	return formatUSD(m.budget)
 }
 
 // layout recomputes the centred column for the current terminal size.
