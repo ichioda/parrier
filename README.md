@@ -8,7 +8,7 @@
 
 ![Web](https://img.shields.io/badge/Web-2b2b2b?style=flat-square&logo=googlechrome&logoColor=white&labelColor=2b2b2b) ![API](https://img.shields.io/badge/API-2b2b2b?style=flat-square&logo=openapiinitiative&logoColor=white&labelColor=2b2b2b) ![Host](https://img.shields.io/badge/Host-2b2b2b?style=flat-square&logo=linux&logoColor=white&labelColor=2b2b2b) ![Android](https://img.shields.io/badge/Android-2b2b2b?style=flat-square&logo=android&logoColor=white&labelColor=2b2b2b)
 
-[Quick start](#quick-start) · [Console](#the-console) · [Android](#android) · [Proxy pool](#proxy-pool) · [Config](#configuration) · [Safety](#safety)
+**[parrier.udp.re](https://parrier.udp.re)** · [Install](#install) · [Console](#console) · [Android](#android) · [Proxy pool](#proxy-pool) · [Config](#configuration) · [Safety](#safety)
 
 </div>
 
@@ -38,20 +38,34 @@ Everything runs in disposable containers, never on your machine.
 
 ---
 
-## Quick start
+## Install
 
-Needs Docker with Compose v2.
+Needs Docker with Compose v2. The installer pulls the published images and adds a
+`parrier` launcher to `~/.parrier`; nothing else lands on your machine.
 
 ```bash
-git clone <this repository> parrier && cd parrier
-./parrier.sh build                              # ./parrier.ps1 on Windows
-
-export PARRIER_MODEL="deepseek/deepseek-chat"
-export PARRIER_API_KEY="<your key>"
-./parrier.sh chat
+# Linux / macOS
+curl -fsSL https://parrier.udp.re/install | sh
 ```
 
-Paste a target, add a task if you want, press <kbd>Enter</kbd>.
+```powershell
+# Windows (PowerShell)
+irm https://parrier.udp.re/install.ps1 | iex
+```
+
+Then set a model and start the console:
+
+```bash
+export PARRIER_MODEL="deepseek/deepseek-chat"
+export PARRIER_API_KEY="<your key>"
+parrier chat
+```
+
+Paste a target, add a task if you want, press <kbd>Enter</kbd>. `parrier update` pulls
+new images. Full guide: [parrier.udp.re](https://parrier.udp.re/start/quick-start/).
+
+To run from source instead, clone the repo and use `./parrier.sh build` then
+`./parrier.sh chat` (`./parrier.ps1` on Windows).
 
 ---
 
@@ -73,17 +87,20 @@ Paste a target, add a task if you want, press <kbd>Enter</kbd>.
 ## Command line
 
 ```bash
-./parrier.sh -t https://shop.lab.local --scan-mode standard --max-budget 5
-./parrier.sh -t android://com.example.app
-./parrier.sh apk ./targets/app.apk
-./parrier.sh devices                  # adb devices
-./parrier.sh android setup            # install frida-server
-./parrier.sh android proxy-clear      # remove a leftover device proxy
-./parrier.sh --resume parrier_runs/<run-name>
+parrier -t https://shop.lab.local --scan-mode standard --max-budget 5
+parrier -t android://com.example.app
+parrier apk /targets/app.apk
+parrier devices                  # adb devices
+parrier android setup            # install frida-server
+parrier android proxy-clear      # remove a leftover device proxy
+parrier --resume <run-name>
 ```
 
 Flags: `--scan-mode quick|standard|deep`, `--instruction`, `--max-budget`, `--max-turns`,
-`--model`, `--attach`, `--run-name`, `--output`. Files in `targets/` are mounted read-only.
+`--model`, `--attach`, `--run-name`, `--output`. Parrier runs in a container, so paths are
+container paths: a file copied to `~/.parrier/targets/` (`targets/` in a source checkout)
+is `/targets/<file>`, read-only, and a run is resumed by its folder name. From source, use
+`./parrier.sh` in place of `parrier`.
 
 ---
 
@@ -143,8 +160,10 @@ It only ever sees an opaque ID, never a URL or credential.
 
 ## Output
 
+Runs land in `~/.parrier/runs/` (`parrier_runs/` in a source checkout).
+
 ```text
-parrier_runs/<run-name>/
+<run-name>/
 ├── penetration_test_report.md
 ├── vulnerabilities/          one file per confirmed finding
 ├── vulnerabilities.json · .csv
@@ -167,7 +186,7 @@ Use the console, `PARRIER_*` variables, or `~/.parrier/config.json`. All options
 | `PARRIER_OPSEC_POSTURE` | `quiet` `balanced` `loud` |
 | `PARRIER_PRIVACY` | `mask` hides hosts, emails and IPs from the model |
 | `PARRIER_TARGET_ALLOW` `PARRIER_TARGET_BANS` | Scope |
-| `PARRIER_APPROVAL_POLICY` | `auto` `supervised` `manual` |
+| `PARRIER_APPROVAL_POLICY` | JSON, e.g. `{"mode":"supervised"}`; modes `auto` `supervised` `manual` |
 
 ---
 
@@ -188,7 +207,7 @@ Use the console, `PARRIER_*` variables, or `~/.parrier/config.json`. All options
 make check           # fmt, vet, test, build, benchmark
 ```
 
-More: [docs/RUNTIME.md](docs/RUNTIME.md) · [docs/TRANSCRIPT.md](docs/TRANSCRIPT.md)
+More: [parrier.udp.re](https://parrier.udp.re) · [docs/RUNTIME.md](docs/RUNTIME.md) · [docs/TRANSCRIPT.md](docs/TRANSCRIPT.md)
 
 ---
 
