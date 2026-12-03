@@ -5,12 +5,20 @@ description: Parrier's settings as environment variables or a config file, group
 
 import { Aside } from '@astrojs/starlight/components';
 
-Set options in the console, as `PARRIER_*` environment variables, or in a config file.
-Environment variables win over the file.
+Most people never need this page. In the console, `/model` and `/settings` set
+everything below and save it between sessions; see [Console](/guides/console/) and
+[Models and providers](/start/models/).
+
+These variables are for headless runs, scripts and CI. The `parrier` launcher passes
+every `PARRIER_*` variable you set (plus `LLM_API_KEY`, `LLM_API_BASE` and
+`OPENAI_API_KEY`) into the engine's container. Environment variables win over the
+config file.
 
 ## Config file
 
-The default file is `~/.parrier/config.json`. It holds the same variables under `env`:
+Inside the container, Parrier also reads `~/.parrier/config.json` from its data volume.
+It holds the same variables under `env`. To use your own file, put it in
+`~/.parrier/targets/` and point `PARRIER_CONFIG` at `/targets/<file>`:
 
 ```json title="~/.parrier/config.json"
 {
@@ -23,10 +31,14 @@ The default file is `~/.parrier/config.json`. It holds the same variables under 
 }
 ```
 
-Point `PARRIER_CONFIG` at another file. A malformed file is always an error, so a typo
-never silently runs a scan with defaults.
+A malformed file is always an error, so a typo never silently runs a scan with
+defaults.
 
 ## Model
+
+The console's `/model` panel covers all of these. Use the variables when there is no
+console.
+
 
 | Variable | Meaning |
 | --- | --- |

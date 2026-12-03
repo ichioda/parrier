@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Install Parrier with one command, point it at a model, and run your first authorized scan.
+description: Install Parrier with one command, connect a model from the console, and run your first authorized scan.
 ---
 
 import { Steps, Tabs, TabItem, Aside, FileTree } from '@astrojs/starlight/components';
@@ -37,31 +37,19 @@ attack traffic.
    On Linux and macOS, add `~/.parrier/bin` to your `PATH` if the installer asks. On
    Windows it does that for you; open a new terminal afterwards.
 
-2. **Choose a model.** Any OpenAI-compatible endpoint or Anthropic works.
-
-   <Tabs syncKey="os">
-   <TabItem label="Linux / macOS">
-   ```bash
-   export PARRIER_MODEL="deepseek/deepseek-chat"
-   export PARRIER_API_KEY="<your key>"
-   ```
-   </TabItem>
-   <TabItem label="Windows">
-   ```powershell
-   $env:PARRIER_MODEL = "deepseek/deepseek-chat"
-   $env:PARRIER_API_KEY = "<your key>"
-   ```
-   </TabItem>
-   </Tabs>
-
-   You can also pick a provider later with `/model` in the console. Settings can live
-   in a config file instead; see [Configuration](/reference/configuration/).
-
-3. **Open the console.**
+2. **Open the console.**
 
    ```bash
    parrier chat
    ```
+
+3. **Connect a model.** Type `/model`, choose `+ connect a provider`, pick one of the
+   13 presets (DeepSeek, OpenRouter, Anthropic, Kimi, GLM and more), and paste your
+   key. Parrier checks the key and lists the models it can reach; type to filter and
+   press <kbd>Enter</kbd>. The connection is saved for every later session.
+
+   [Models and providers](/start/models/) covers prices for the budget cap, several
+   saved keys and a different model per agent role.
 
 4. **Paste a target and press <kbd>Enter</kbd>.** A URL, a host or IP,
    `android://<package>`, or an app file. Add a task on the next line if you want to
@@ -99,8 +87,11 @@ Set these before running the install command.
 
 ## Before a real engagement
 
-- **Set a budget.** `/budget 5` or `PARRIER_MAX_BUDGET=5` caps spend at 5 USD. A cap
-  only works when the model has prices; the console warns when it does not.
+- **Set a budget.** `/budget 5` caps spend at 5 USD. A cap only works when the model
+  has prices: press <kbd>p</kbd> on the provider in `/model` to set them. The console
+  warns when they are missing.
+- **Match models to jobs.** The **roles** tab in `/model` gives the lead, validator or
+  recon worker their own model, so cheap calls stay cheap.
 - **Set your scope.** Nothing is banned by default. Use `PARRIER_TARGET_BANS` and
   `PARRIER_TARGET_ALLOW`; see [Scope and safety](/guides/safety/).
 - **Pick a depth.** `quick` is the default. `standard` covers the whole attack
@@ -114,8 +105,9 @@ Set these before running the install command.
 parrier -t https://shop.lab.local --scan-mode standard --max-budget 5
 ```
 
-Headless runs approve automatically unless you set an approval policy. Every flag is
-on the [Command line](/guides/command-line/) page.
+Headless runs take the model from `PARRIER_MODEL` and `PARRIER_API_KEY`
+([Scripts and CI](/start/models/#scripts-and-ci)) and approve automatically unless you
+set an approval policy. Every flag is on the [Command line](/guides/command-line/) page.
 
 ## Build from source
 

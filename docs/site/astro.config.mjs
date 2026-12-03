@@ -32,6 +32,7 @@ export default defineConfig({
 					label: 'Start',
 					items: [
 						{ label: 'Quick start', slug: 'start/quick-start' },
+						{ label: 'Models and providers', slug: 'start/models' },
 						{ label: 'How it works', slug: 'start/how-it-works' },
 					],
 				},

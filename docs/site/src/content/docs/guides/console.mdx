@@ -5,11 +5,28 @@ description: The interactive console, its command palette and the keys for steer
 
 import { Aside } from '@astrojs/starlight/components';
 
-`parrier chat` opens the console. Paste a target into the box, add a task on the
-next line if you want, and press <kbd>Enter</kbd>. The line under the box shows the
-model, depth, budget cap, run mode and traffic posture the run will use.
+`parrier chat` opens the console, and the console is where you set Parrier up: models,
+keys, prices, scope, privacy and limits are all panels here, saved between sessions.
+Environment variables are only needed for [headless runs](/start/models/#scripts-and-ci).
 
-Press <kbd>?</kbd> on an empty box at any time for the full keymap.
+Paste a target into the box, add a task on the next line if you want, and press
+<kbd>Enter</kbd>. The line under the box shows the model, depth, budget cap and run
+mode the run will use, and warns about anything missing, such as no model or no
+prices for the budget. Press <kbd>?</kbd> on an empty box at any time for the full
+keymap.
+
+## Set up from the console
+
+| Panel | What you set |
+| --- | --- |
+| `/model` | Connect providers from 13 presets, pick a model from the key's live catalog, set prices, and assign a model per agent role. See [Models and providers](/start/models/). |
+| `/settings` | One bar of tabs: **model**, **roles**, **proxy**, **privacy**, **scope**, **limits**, **sandbox**. Move between tabs with <kbd>←</kbd> <kbd>→</kbd>. |
+| `/budget` | Spend cap in USD for the next run |
+| `/devices` | Android device and app, see [Android](/guides/android/) |
+| `/proxy` | Outbound proxies, see [Proxy pool](/guides/proxy-pool/) |
+
+The **scope** tab holds allowed and banned hosts, **limits** the lead's turn limit and
+how many workers run at once, and **sandbox** the image the agents' commands run in.
 
 ## Commands
 
@@ -18,7 +35,7 @@ Type <kbd>/</kbd> to open the palette. It filters as you type: `/tgt` finds `/ta
 | Command | What it does |
 | --- | --- |
 | `/target` | Set the target: URL, host, `android://pkg`, or an app file |
-| `/model` | Choose a provider, a model, and per-role models |
+| `/model` | Providers, models, prices and per-role models ([Models and providers](/start/models/)) |
 | `/devices` | Pick an Android device and app |
 | `/proxy` | Add and test outbound proxies ([Proxy pool](/guides/proxy-pool/)) |
 | `/settings` | Every setting: model, roles, proxy, privacy, scope, limits, sandbox |

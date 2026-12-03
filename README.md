@@ -33,7 +33,7 @@ Everything runs in disposable containers, never on your machine.
 - **Web, API, host.** Crawling, recon, injection and auth probes, identity replay across roles.
 - **Android.** APK analysis, Frida hooks, SSL unpinning, traffic capture.
 - **Proxy pool.** Rotates your own proxies when a site blocks the agent.
-- **Any model.** OpenAI-compatible or Anthropic, with budget caps.
+- **Any model, set up in the console.** 13 provider presets, live model lists per key, a model per agent role, budget caps.
 - **Reports.** Markdown, JSON and CSV, one file per finding.
 
 ---
@@ -53,16 +53,20 @@ curl -fsSL https://parrier.udp.re/install | sh
 irm https://parrier.udp.re/install.ps1 | iex
 ```
 
-Then set a model and start the console:
+Then open the console and connect a model:
 
 ```bash
-export PARRIER_MODEL="deepseek/deepseek-chat"
-export PARRIER_API_KEY="<your key>"
 parrier chat
 ```
 
-Paste a target, add a task if you want, press <kbd>Enter</kbd>. `parrier update` pulls
-new images. Full guide: [parrier.udp.re](https://parrier.udp.re/start/quick-start/).
+Type `/model`, pick a provider (DeepSeek, OpenRouter, Anthropic, Kimi, GLM and 8 more),
+paste your key and choose from the models it can reach. Keys, prices and per-role
+models are saved for next time. Then paste a target, add a task if you want, press
+<kbd>Enter</kbd>.
+
+`parrier update` pulls new images. Full guide:
+[parrier.udp.re](https://parrier.udp.re/start/quick-start/). For scripts and CI, set
+`PARRIER_MODEL` and `PARRIER_API_KEY` instead.
 
 To run from source instead, clone the repo and use `./parrier.sh build` then
 `./parrier.sh chat` (`./parrier.ps1` on Windows).
@@ -75,7 +79,7 @@ To run from source instead, clone the repo and use `./parrier.sh build` then
 
 | Command | |
 | --- | --- |
-| `/model` `/depth` `/posture` `/coverage` | Model, scan depth, traffic posture, coverage |
+| `/model` `/depth` `/posture` `/coverage` | Providers and per-role models, scan depth, traffic posture, coverage |
 | `/runmode` | Full auto, or interactive with approvals |
 | `/proxy` | Proxy pool |
 | `/pause` `/resume` `/steer <agent> <text>` | Control a live run |
@@ -176,8 +180,9 @@ Runs land in `~/.parrier/runs/` (`parrier_runs/` in a source checkout).
 
 ## Configuration
 
-Use the console, `PARRIER_*` variables, or `~/.parrier/config.json`. All options are in
-[`internal/config/config.go`](internal/config/config.go).
+The console's `/model` and `/settings` panels set all of this and remember it. For
+headless runs, scripts and CI, the launcher passes your `PARRIER_*` variables into the
+container. All options are in [`internal/config/config.go`](internal/config/config.go).
 
 | Variable | |
 | --- | --- |

@@ -33,6 +33,14 @@ if ($networks -notcontains 'parrier-sandbox-egress') {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
+# Forward the caller's model and engine settings (PARRIER_MODEL, PARRIER_API_KEY,
+# ...). Host-path variables stay out: inside the container they mean /runs etc.
+$fwd = @(Get-ChildItem env: | Where-Object {
+    ($_.Name -like 'PARRIER_*' -or $_.Name -in 'LLM_API_KEY', 'LLM_API_BASE', 'OPENAI_API_KEY') -and
+    $_.Name -notlike 'PARRIER_HOST_*' -and
+    $_.Name -notin 'PARRIER_HOME', 'PARRIER_RUNS_DIR', 'PARRIER_PROVIDERS_PATH', 'PARRIER_SANDBOX_NETWORK'
+} | ForEach-Object { '-e'; $_.Name })
+
 $first = if ($args.Count -gt 0) { [string]$args[0] } else { '' }
 if ($first -eq 'build') {
     & docker compose -f $compose --profile dev build
@@ -43,6 +51,7 @@ if ($first -eq 'build') {
     # Dev loop: compile the mounted tree in a Go container, no image build.
     $runArgs = @('compose', '-f', $compose, '--profile', 'dev', 'run', '--rm')
     if ([Console]::IsInputRedirected) { $runArgs += '-T' }
+    $runArgs += $fwd
     $runArgs += 'parrier-dev'
     if ($args.Count -gt 1) { $runArgs += $args[1..($args.Count - 1)] }
     & docker @runArgs
@@ -50,6 +59,7 @@ if ($first -eq 'build') {
     $runArgs = @('compose', '-f', $compose, 'run', '--rm')
     # Piped or scripted stdin has no terminal; run without one rather than fail.
     if ([Console]::IsInputRedirected) { $runArgs += '-T' }
+    $runArgs += $fwd
     $runArgs += 'parrier'
     $runArgs += $args
     & docker @runArgs

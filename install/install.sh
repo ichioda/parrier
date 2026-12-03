@@ -218,11 +218,21 @@ case "${1:-}" in
     down)   exec docker compose -f "$compose" down ;;
 esac
 
+# Forward the caller's model and engine settings (PARRIER_MODEL, PARRIER_API_KEY,
+# ...). Host-path variables stay out: inside the container they mean /runs etc.
+fwd=""
+for v in $(env | sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p'); do
+    case "$v" in
+        PARRIER_HOME|PARRIER_HOST_*|PARRIER_RUNS_DIR|PARRIER_PROVIDERS_PATH|PARRIER_SANDBOX_NETWORK) ;;
+        PARRIER_*|LLM_API_KEY|LLM_API_BASE|OPENAI_API_KEY) fwd="$fwd -e $v" ;;
+    esac
+done
+
 # A TTY when there is one; piped/scripted stdin runs without.
 if [ -t 0 ]; then
-    exec docker compose -f "$compose" run --rm parrier "$@"
+    exec docker compose -f "$compose" run --rm $fwd parrier "$@"
 fi
-exec docker compose -f "$compose" run --rm -T parrier "$@"
+exec docker compose -f "$compose" run --rm -T $fwd parrier "$@"
 LAUNCH
 chmod +x "${HOME_DIR}/bin/parrier"
 step "configuration and launcher written"
@@ -244,7 +254,7 @@ fi
 # --- done --------------------------------------------------------------------
 printf '\n  %s✓ installed%s  %sv%s%s\n\n' "$GRN" "$RST" "$DIM" "$VERSION" "$RST"
 printf '  %sstart%s          parrier chat\n' "$BOLD" "$RST"
-printf '  %smodel%s          export PARRIER_MODEL=... PARRIER_API_KEY=...\n' "$BOLD" "$RST"
+printf '  %smodel%s          /model in the console: pick a provider, paste a key\n' "$BOLD" "$RST"
 printf '  %supdate%s         parrier update\n' "$BOLD" "$RST"
 if ! printf '%s' ":${PATH}:" | grep -q ":${HOME_DIR}/bin:"; then
     printf '\n  %sadd to PATH%s     echo '\''export PATH="%s/bin:$PATH"'\'' >> ~/.profile && . ~/.profile\n' \

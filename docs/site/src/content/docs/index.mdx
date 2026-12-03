@@ -37,7 +37,7 @@ irm https://parrier.udp.re/install.ps1 | iex
 </Tabs>
 
 Needs Docker with Compose v2. Nothing else lands on your machine. Then run
-`parrier chat`. [More in Quick start](/start/quick-start/).
+`parrier chat`, type `/model` and paste a key. [More in Quick start](/start/quick-start/).
 
 <div class="parrier-terminal not-content">
 	<div class="bar"><span></span><span></span><span></span><span class="label">parrier chat</span></div>
@@ -65,9 +65,9 @@ Needs Docker with Compose v2. Nothing else lands on your machine. Then run
 		Every command runs in a short-lived container behind an allowlisting
 		Docker proxy. Nothing runs on your machine.
 	</Card>
-	<Card title="Any model" icon="random">
-		OpenAI-compatible or Anthropic providers, per-role models and a shared
-		spend cap in USD.
+	<Card title="Any model, set up in the console" icon="random">
+		Thirteen provider presets, a live model catalog per key, a model per
+		agent role and a spend cap in USD. No env vars, no config files.
 	</Card>
 	<Card title="Private by choice" icon="padlock">
 		The privacy gateway tokenizes hosts, emails, IPs and keys before a
@@ -80,8 +80,7 @@ Needs Docker with Compose v2. Nothing else lands on your machine. Then run
 ## Start here
 
 <CardGrid>
-	<LinkCard title="Quick start" description="Build the images, set a model, and run your first scan." href="/start/quick-start/" />
+	<LinkCard title="Quick start" description="Install, connect a model, and run your first scan." href="/start/quick-start/" />
+	<LinkCard title="Models and providers" description="Presets, live model lists, prices and a model per agent role." href="/start/models/" />
 	<LinkCard title="How it works" description="The lead and its workers, approvals, and what counts as a finding." href="/start/how-it-works/" />
-	<LinkCard title="Console" description="Commands and keys for the interactive console." href="/guides/console/" />
-	<LinkCard title="Configuration" description="Every setting that matters, as variables or a config file." href="/reference/configuration/" />
-</CardGrid>
+	<LinkCard title="Console" description="Commands and keys for the interactive console." href="/guides/console/" /></CardGrid>

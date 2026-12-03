@@ -36,6 +36,16 @@ if ! printf '%s\n' "$networks" | grep -qx parrier-sandbox-egress; then
     docker network create parrier-sandbox-egress >/dev/null
 fi
 
+# Forward the caller's model and engine settings (PARRIER_MODEL, PARRIER_API_KEY,
+# ...). Host-path variables stay out: inside the container they mean /runs etc.
+fwd=()
+while IFS= read -r v; do
+    case "$v" in
+        PARRIER_HOME|PARRIER_HOST_*|PARRIER_RUNS_DIR|PARRIER_PROVIDERS_PATH|PARRIER_SANDBOX_NETWORK) ;;
+        PARRIER_*|LLM_API_KEY|LLM_API_BASE|OPENAI_API_KEY) fwd+=(-e "$v") ;;
+    esac
+done < <(compgen -e)
+
 case "${1:-}" in
     build)
         docker compose -f "$compose" --profile dev build
@@ -47,13 +57,13 @@ case "${1:-}" in
         # Keep a TTY when there is one; scripted stdin gets -T.
         tty=()
         [ -t 0 ] || tty=(-T)
-        exec docker compose -f "$compose" --profile dev run --rm ${tty[@]+"${tty[@]}"} parrier-dev "$@"
+        exec docker compose -f "$compose" --profile dev run --rm ${tty[@]+"${tty[@]}"} ${fwd[@]+"${fwd[@]}"} parrier-dev "$@"
         ;;
     *)
         # Piped or scripted stdin has no terminal; run without one rather than fail.
         if [ -t 0 ]; then
-            exec docker compose -f "$compose" run --rm parrier "$@"
+            exec docker compose -f "$compose" run --rm ${fwd[@]+"${fwd[@]}"} parrier "$@"
         fi
-        exec docker compose -f "$compose" run --rm -T parrier "$@"
+        exec docker compose -f "$compose" run --rm -T ${fwd[@]+"${fwd[@]}"} parrier "$@"
         ;;
 esac

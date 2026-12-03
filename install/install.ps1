@@ -259,6 +259,13 @@ switch ($args[0]) {
 
 $runArgs = @('compose', '-f', $compose, 'run', '--rm')
 if ([Console]::IsInputRedirected) { $runArgs += '-T' }
+# Forward the caller's model and engine settings (PARRIER_MODEL, PARRIER_API_KEY,
+# ...). Host-path variables stay out: inside the container they mean /runs etc.
+Get-ChildItem env: | Where-Object {
+    ($_.Name -like 'PARRIER_*' -or $_.Name -in 'LLM_API_KEY', 'LLM_API_BASE', 'OPENAI_API_KEY') -and
+    $_.Name -notlike 'PARRIER_HOST_*' -and
+    $_.Name -notin 'PARRIER_HOME', 'PARRIER_RUNS_DIR', 'PARRIER_PROVIDERS_PATH', 'PARRIER_SANDBOX_NETWORK'
+} | ForEach-Object { $runArgs += @('-e', $_.Name) }
 $runArgs += 'parrier'
 if ($args.Count -gt 0) { $runArgs += $args }
 & docker @runArgs
@@ -314,7 +321,7 @@ Write-Host ''
 Write-Host "  $Grn$GOk installed$Rst  ${Dim}v$Version$Rst"
 Write-Host ''
 Write-Host "  ${Bold}start$Rst          parrier chat"
-Write-Host "  ${Bold}model$Rst          set PARRIER_MODEL and PARRIER_API_KEY"
+Write-Host "  ${Bold}model$Rst          /model in the console: pick a provider, paste a key"
 Write-Host "  ${Bold}update$Rst         parrier update"
 if ($pathAdded) {
     Write-Host ''

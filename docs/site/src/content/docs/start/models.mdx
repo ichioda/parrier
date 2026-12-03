@@ -1,0 +1,154 @@
+---
+title: Models and providers
+description: Connect a provider from the console, pick a model from its live catalog, set prices for the budget, and give each agent role its own model.
+---
+
+import { Steps, Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+You connect a model from inside the console. There is nothing to export and no file to
+edit: open `/model`, pick a provider, paste a key, and choose from the models that key
+can actually reach. Keys, models, prices and role assignments are saved and come back
+on every launch, including after `parrier update`.
+
+## Connect a provider
+
+<Steps>
+
+1. **Open the provider panel.** In `parrier chat`, type `/model`. On a fresh install
+   the welcome screen also points you there.
+
+2. **Choose `+ connect a provider`** and pick a preset from the list below.
+
+3. **Pick a protocol, if asked.** Some gateways speak both the OpenAI and the
+   Anthropic wire format. Parrier asks which one to use and fills in the right base
+   URL for you.
+
+4. **Paste your API key** and press <kbd>Enter</kbd>. The input is masked. Parrier
+   checks the key straight away by listing the provider's models, which takes up to
+   20 seconds.
+
+5. **Choose a model.** Type to filter the catalog, then press <kbd>Enter</kbd>. The
+   list is what your key can use right now, not a list baked into Parrier. A model
+   id that is not in the list can be typed in full and picked anyway.
+
+</Steps>
+
+The line under the target box now shows the model. Paste a target and press
+<kbd>Enter</kbd> to start.
+
+### Built-in presets
+
+| Preset | Protocol |
+| --- | --- |
+| DeepSeek (API Key) | OpenAI |
+| OpenRouter | OpenAI |
+| Kimi (API Key) | OpenAI or Anthropic |
+| GLM (API Key) | OpenAI or Anthropic |
+| Anthropic (API Key) | Anthropic |
+| Kimi for Coding | Anthropic |
+| GLM Coding Plan | Anthropic |
+| CommandCode (API Key) | OpenAI or Anthropic |
+| OpenCode Zen (API Key) | OpenAI or Anthropic |
+| OpenCode Go (Subscription) | OpenAI or Anthropic |
+| Alibaba DashScope (API Key) | OpenAI |
+| NVIDIA NIM (API Key) | OpenAI |
+| MiniMax (API Key) | OpenAI |
+
+OpenRouter alone gives you hundreds of models from most labs behind one key.
+
+### When the key check fails
+
+Some endpoints, coding plans in particular, do not publish a model list. If the check
+fails, the panel says why and offers a way forward instead of a dead end:
+
+- <kbd>s</kbd> keeps the key and uses the preset's suggested models, or lets you type
+  a model id when the preset has none.
+- <kbd>Esc</kbd> goes back so you can fix the key.
+
+## Manage saved providers
+
+`/model` lists every saved connection. You can keep several, including two keys for
+the same provider (the second one gets a number, for example `DeepSeek (API Key) 2`),
+and switch between them before each run.
+
+| Key | On a saved provider |
+| --- | --- |
+| <kbd>Enter</kbd> | Open its models and pick one |
+| <kbd>r</kbd> | Fetch the model list again |
+| <kbd>p</kbd> | Set prices, see below |
+| <kbd>d</kbd> | Delete it, then confirm with <kbd>y</kbd> |
+| <kbd>←</kbd> <kbd>→</kbd> | Move to the next settings tab, for example **roles** |
+| <kbd>Esc</kbd> | Close the panel |
+
+Keys are shown masked everywhere, as the first three and last four characters. They are
+stored in `providers.json` in Parrier's own data volume with `0600` permissions, never
+in your shell history or in run output.
+
+## Prices and the budget cap
+
+A budget cap can only stop a run if Parrier knows what the model costs. Select a
+provider and press <kbd>p</kbd> to enter three rates in USD per million tokens:
+input, cached input and output. The provider row then shows them, for example
+`0.27/0.07/1.1`.
+
+With all three set, `/budget 5` stops the run at 5 USD. With some or none set, the
+console warns `budget not enforced` and the run goes ahead without a cap. A blank
+field clears that rate.
+
+## A model per role
+
+Every run has a lead agent and workers with fixed jobs. By default they all use the
+lead's model. Open `/model`, move to the **roles** tab with <kbd>→</kbd>, and give any
+role its own provider and model:
+
+| Role | Job |
+| --- | --- |
+| `lead` | Plan, coordinate and finish the engagement |
+| `recon` | Map surfaces; never confirms findings |
+| `exploit` | Test promising attack paths within scope |
+| `validate` | Reproduce or reject findings and verify impact |
+| `report` | Turn validated evidence into artifacts |
+| `cleanup` | Restore target and device state |
+| `reviewer` | Independently audit evidence and coverage |
+
+Press <kbd>Enter</kbd> on a role, pick a provider, then a model. <kbd>i</kbd> puts a
+role back on the lead's model. A common setup is a strong model for `lead` and
+`validate` and a cheap, fast one for `recon`. Roles can use different providers.
+
+## Reasoning effort
+
+`/effort` sets how long the model thinks on each call: `auto`, `none`, `low`,
+`medium`, `high` or `max`. `auto` leaves it to the provider. On OpenAI-style APIs
+`none` and `max` map to `low` and `high`.
+
+## Scripts and CI
+
+Headless runs (`parrier -t ...` without the console) read the model from
+environment variables instead. The launcher passes every `PARRIER_*` variable you set
+into the container.
+
+<Tabs syncKey="os">
+<TabItem label="Linux / macOS">
+```bash
+export PARRIER_MODEL="deepseek/deepseek-chat"
+export PARRIER_API_KEY="<your key>"
+parrier -t https://shop.lab.local --max-budget 5
+```
+</TabItem>
+<TabItem label="Windows">
+```powershell
+$env:PARRIER_MODEL = "deepseek/deepseek-chat"
+$env:PARRIER_API_KEY = "<your key>"
+parrier -t https://shop.lab.local --max-budget 5
+```
+</TabItem>
+</Tabs>
+
+`PARRIER_API_BASE`, `PARRIER_PROTOCOL`, `PARRIER_ROLE_MODELS` and the
+`PARRIER_PRICE_*` rates cover everything the panel does. They are listed in
+[Configuration](/reference/configuration/#model).
+
+<Aside type="tip">
+The console uses a provider saved in `/model` first. With none selected it falls back to
+`PARRIER_MODEL`, and the status line shows `env · <model>`.
+</Aside>
