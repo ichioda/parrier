@@ -20,7 +20,7 @@ set -eu
 # --- pinned release ----------------------------------------------------------
 # Bump these to ship a new version. NAMESPACE is the Docker Hub account the
 # images live under; it matches sandbox.RegistryNamespace in the Go source.
-VERSION="${PARRIER_VERSION:-0.1.0}"
+VERSION="${PARRIER_VERSION:-0.1.1}"
 NAMESPACE="${PARRIER_NAMESPACE:-ichioda}"
 REGISTRY="${PARRIER_REGISTRY:-docker.io/${NAMESPACE}}"
 HOME_DIR="${PARRIER_HOME:-${HOME}/.parrier}"

@@ -4,7 +4,7 @@ Run this on a trusted Windows machine with Docker Desktop (Linux containers)
 and the source checkout. Collaborators receive only the generated bundle.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Build-Release.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File .\Build-Release.ps1 -Version 0.1.1
 ```
 
 Options:
