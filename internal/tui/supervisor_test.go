@@ -834,3 +834,23 @@ func TestBtwVerbReachesChild(t *testing.T) {
 		t.Fatalf("unknown agent must not reach the child: %s", joined)
 	}
 }
+
+// A log rewritten between two passes, with longer content and the same file
+// identity (truncate-and-write in place, or Linux reusing a deleted file's
+// inode), must be read from its start, not from the old offset mid-line.
+func TestTailPassRewrittenLongerSameIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), eventsFileName)
+	if err := os.WriteFile(path, []byte("{\"a\":1}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	apply := func(raw json.RawMessage) { got = append(got, string(raw)) }
+	prev, off := tailPass(path, nil, 0, apply)
+	if err := os.WriteFile(path, []byte("{\"reborn\":true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tailPass(path, prev, off, apply)
+	if len(got) != 2 || got[1] != `{"reborn":true}` {
+		t.Fatalf("applied %q, want the rewritten line whole", got)
+	}
+}

@@ -119,37 +119,45 @@ func TestAdapterLifecycleToolsSerializeWhileOthersRunConcurrently(t *testing.T) 
 		close(done)
 	}()
 
-	// record_finding, tool_a and tool_b must all enter without waiting on each
-	// other. record_coverage must NOT appear yet: it is blocked acquiring the
-	// shared lifecycle mutex record_finding is holding.
+	// One lifecycle tool, tool_a and tool_b must all enter without waiting on
+	// each other. Which lifecycle tool wins the shared mutex is up to the
+	// scheduler; the other must NOT enter while the winner holds it.
+	lifecycle := map[string]bool{"record_finding": true, "record_coverage": true}
 	seen := map[string]bool{}
+	first := ""
 	for len(seen) < 3 {
 		select {
 		case name := <-entered:
-			if name == "record_coverage" {
-				t.Fatal("record_coverage entered before record_finding returned; lifecycle tools are not serialized")
+			if lifecycle[name] {
+				if first != "" {
+					t.Fatalf("%s entered while %s held the lifecycle mutex; lifecycle tools are not serialized", name, first)
+				}
+				first = name
 			}
 			seen[name] = true
 		case <-time.After(2 * time.Second):
 			t.Fatalf("concurrent tools never all entered (saw %v)", seen)
 		}
 	}
+	if first == "" {
+		t.Fatalf("no lifecycle tool entered (saw %v)", seen)
+	}
 	select {
 	case name := <-entered:
-		t.Fatalf("unexpected extra entry %q while record_finding still holds the lifecycle mutex", name)
+		t.Fatalf("unexpected extra entry %q while %s still holds the lifecycle mutex", name, first)
 	case <-time.After(100 * time.Millisecond):
 	}
 
 	close(releaseOthers)
-	close(releaseLifecycle) // frees record_finding; record_coverage can now acquire the mutex
+	close(releaseLifecycle) // frees the winner; the other lifecycle tool can now acquire the mutex
 
 	select {
 	case name := <-entered:
-		if name != "record_coverage" {
-			t.Fatalf("expected record_coverage to enter next, got %q", name)
+		if !lifecycle[name] || name == first {
+			t.Fatalf("expected the other lifecycle tool to enter next, got %q", name)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("record_coverage never entered after record_finding released the lifecycle mutex")
+		t.Fatalf("the second lifecycle tool never entered after %s released the mutex", first)
 	}
 
 	select {
