@@ -209,8 +209,11 @@ container. All options are in [`internal/config/config.go`](internal/config/conf
 
 ```bash
 ./parrier.sh dev     # build the working tree and open the console
-make check           # fmt, vet, test, build, benchmark
+make check           # the full quality gate, same as CI
 ```
+
+Before contributing, read [AGENTS.md](AGENTS.md), [docs/STATE.md](docs/STATE.md) and
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 More: [parrier.udp.re](https://parrier.udp.re) · [docs/RUNTIME.md](docs/RUNTIME.md) · [docs/TRANSCRIPT.md](docs/TRANSCRIPT.md)
 

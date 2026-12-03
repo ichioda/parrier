@@ -34,3 +34,6 @@ dist/
 packaging/windows/dist/
 *.tar.gz
 *.7z
+
+# Claude Code personal settings (the shared ones are .claude/settings.json)
+.claude/settings.local.json

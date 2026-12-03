@@ -123,7 +123,7 @@ func TestEnsureFridaServerRecoversADBThenRestartsUnprovenServer(t *testing.T) {
 		}
 	}
 	report, err := EnsureFridaServer(context.Background(), FridaOptions{
-		ADB: "adb", Runner: runner,
+		ADB: "adb", Runner: runner, HostVersion: pinnedHostVersion,
 		Fetch: func(context.Context, string) ([]byte, error) { t.Fatal("must not download"); return nil, nil },
 		Ping:  func(context.Context) error { return nil },
 	})
