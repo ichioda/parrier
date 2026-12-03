@@ -85,8 +85,8 @@ grouped tools one glyph. Comfortable (default): as specced.
 │ ▎React Native com Hermes detectado. Vou capturar o OkHttp
 │ ▎primeiro e depois puxar o APK pro estático.
 │
-   ▸ frida spawn hook ×12               ✓ 4.2s  ⌄
-   ▸ run exec_command                  ✓ 1.1s
+   ▸ run ×12 · last ✓ 4.2s · ⌄
+   ▸ run curl -s https://api-dc… · 1.1s ✓
 │
 │ ▎lead · orchestrator
 │ ▎Hosts de API capturados: api-dc-rchlo-prd…

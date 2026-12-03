@@ -478,7 +478,16 @@ func (r *runScreen) track(snap Snapshot, now time.Time) {
 	// Delivery dots follow instruction_delivered: per target, the oldest N
 	// echoes are delivered, N = the engine's cumulative count for that agent.
 	used := map[string]int{}
+	pending := map[string]bool{}
+	for _, p := range r.pendingDecisions() {
+		pending[p.ID] = true
+	}
 	for i := range r.echoes {
+		if id := r.echoes[i].Decision; id != "" {
+			// Answered decisions are delivered once they leave the pending list.
+			r.echoes[i].Delivered = !pending[id]
+			continue
+		}
 		k := r.echoes[i].Agent
 		if k == "" {
 			k = "lead"
@@ -850,7 +859,11 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		}
 	}
 	draftEmpty := r.replay || strings.TrimSpace(r.ta.Value()) == ""
-	if draftEmpty && (key == "[" || key == "]") {
+	// With the prompt focused these are text: "[x] check" and "ok go" must keep
+	// their first character. They navigate once tab moved focus off the prompt
+	// (or the context panel has the keys).
+	navKeys := r.focus != paneInput || r.detailFocus
+	if draftEmpty && navKeys && (key == "[" || key == "]") {
 		delta := -1
 		if key == "]" {
 			delta = 1
@@ -1011,7 +1024,7 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 
 	switch key {
 	case "o":
-		if draftEmpty {
+		if draftEmpty && navKeys {
 			r.openDetail()
 			return nil
 		}
@@ -1494,7 +1507,7 @@ func (r *runScreen) togglePause() {
 		r.interruptRequested = false
 		r.notice("resume requested · the engine continues")
 	} else {
-		r.notice("pause requested · in-flight call cancelled")
+		r.notice("pause requested · any in-flight call is cancelled")
 	}
 }
 
@@ -1598,7 +1611,9 @@ func (r *runScreen) sendFreeformDecision(id, text string) {
 	r.clearPrompt()
 	r.jumpToTail()
 	if r.sendDecision(id, text, "once") {
-		r.addEcho(r.agentFilter, snap, text)
+		// A decision answer is not an instruction: the engine never emits
+		// instruction_delivered for it, so it must not take a delivery slot.
+		r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text, Decision: id})
 	}
 }
 
@@ -1617,6 +1632,22 @@ func (r *runScreen) addEcho(agent string, snap Snapshot, text string) {
 		r.echoBase[k] = snap.Delivered[k]
 	}
 	r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: text})
+}
+
+// refuseFinished refuses a message to a worker that already ended: the engine
+// would drop it, and its echo would sit at "queued" forever. The lead is never
+// refused.
+func (r *runScreen) refuseFinished(agent string, snap Snapshot) bool {
+	if agent == "" || agent == "lead" {
+		return false
+	}
+	for _, a := range snap.Agents {
+		if a.Name == agent && (a.State == AgentDone || a.State == AgentFailed || a.State == AgentExited) {
+			r.notice(fmt.Sprintf("%s already finished · message not sent", agent))
+			return true
+		}
+	}
+	return false
 }
 
 func (r *runScreen) notice(text string) {
@@ -1715,6 +1746,9 @@ func (r *runScreen) submit() tea.Cmd {
 	}
 
 	snap := r.snapshot()
+	if r.refuseFinished(r.agentFilter, snap) {
+		return nil // the draft stays: nothing was sent
+	}
 	r.clearPrompt()
 	r.chips = nil
 	r.jumpToTail()
@@ -1776,9 +1810,21 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		// /help on the running screen is the keymap: the same overlay `?` opens.
 		r.km.show()
 	case "pause":
+		// Pause only: a second /pause must not resume the run.
+		if r.pausedNow() {
+			r.notice("already paused · /resume continues")
+			return nil
+		}
 		r.togglePause()
 	case "resume":
-		r.togglePause()
+		// Always resume: it also clears a single agent's x-pause, which the
+		// run-level status does not show.
+		if err := r.resume(); err != nil {
+			r.notice(err.Error())
+			return nil
+		}
+		r.interruptRequested = false
+		r.notice("resume requested · the engine continues")
 	case "btw":
 		// /btw steers ONE agent without touching the run: the instruction
 		// queues on the engine's control channel and lands in that agent's
@@ -1798,6 +1844,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 				r.agentFilter = ""
 			}
 			r.notice("chat: " + who)
+			return nil
+		}
+		if r.refuseFinished(agent, snap) {
 			return nil
 		}
 		if r.sup == nil {
@@ -1826,6 +1875,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			return nil
 		}
 		if unknown(agent) {
+			return nil
+		}
+		if r.refuseFinished(agent, snap) {
 			return nil
 		}
 		if r.sup == nil {

@@ -1748,3 +1748,82 @@ func TestArmedApproveDoesNotFireFromFindingModal(t *testing.T) {
 		t.Fatal("decision answered from inside the modal")
 	}
 }
+
+func slashRun(r *runScreen, cmd string) {
+	r.ta.SetValue(cmd)
+	r.Update(teaKey("enter"))
+}
+
+func TestResumeSlashResumesLiveRun(t *testing.T) {
+	r, pr := chatFixture(t)
+	slashRun(r, "/resume")
+	if v := readVerb(t, pr); !strings.Contains(v, `"type":"resume"`) {
+		t.Fatalf("verb = %s, want resume", v)
+	}
+	noVerb(t, pr)
+}
+
+func TestPauseSlashTwiceSendsOnePause(t *testing.T) {
+	r, pr := chatFixture(t)
+	slashRun(r, "/pause")
+	if v := readVerb(t, pr); !strings.Contains(v, `"type":"pause"`) {
+		t.Fatalf("verb = %s, want pause", v)
+	}
+	appendEvent(t, r, 200, events.NewStatus(events.StatusPaused))
+	r.poll(true)
+	slashRun(r, "/pause")
+	noVerb(t, pr)
+}
+
+func TestTypedTextKeepsLeadingNavKeys(t *testing.T) {
+	r, _ := chatFixture(t)
+	typeRun(r, "ok go")
+	if got := r.ta.Value(); got != "ok go" {
+		t.Fatalf("box = %q", got)
+	}
+	r.ta.SetValue("")
+	typeRun(r, "[x] check")
+	if got := r.ta.Value(); got != "[x] check" {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestFinishedWorkerRefusesMessages(t *testing.T) {
+	evs := append(liveEvents(), events.NewAgentStarted("recon", "recon", "m", "lead"), events.NewAgentFinished("recon", events.AgentCompleted))
+	r := runningFixture(t, 120, 30, evs...)
+	sup, pr := pipeSupervisor(t)
+	r.sup = sup
+	r.render()
+	rd := bufio.NewReader(pr)
+	r.agentFilter = "recon"
+	r.ta.SetValue("one more thing")
+	r.Update(teaKey("enter"))
+	slashRun(r, "/steer recon again")
+	slashRun(r, "/btw @recon again")
+	if len(r.echoes) != 0 {
+		t.Fatalf("echoes = %+v", r.echoes)
+	}
+	if n := r.notices[len(r.notices)-1].Text; !strings.Contains(n, "recon already finished") {
+		t.Fatalf("notice = %q", n)
+	}
+	noVerb(t, rd)
+}
+
+func TestFreeformDecisionEchoTakesNoDeliverySlot(t *testing.T) {
+	r, pr := chatFixture(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	applyDecision(t, r, &events.Event{Type: "decision_requested", ID: "op-q", Agent: "lead",
+		Tool: "request_decision", Question: "what next?"}, 90)
+	r.ta.SetValue("the admin panel")
+	r.Update(teaKey("enter"))
+	r.ta.SetValue("focus on auth")
+	r.Update(teaKey("enter"))
+	if len(r.echoes) != 2 {
+		t.Fatalf("echoes = %+v", r.echoes)
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	r.render()
+	if !r.echoes[1].Delivered {
+		t.Fatal("the steer was not marked delivered")
+	}
+}

@@ -291,10 +291,10 @@ type ExitResult struct {
 	Err  string
 }
 
-// ErrChildNotRunning is returned by every control verb once the child is gone.
-// The TUI turns it into the honest "child exited (code N)" notice, never a panic.
 var errNotReading = errors.New("engine is not reading controls")
 
+// ErrChildNotRunning is returned by every control verb once the child is gone.
+// The TUI turns it into the honest "child exited (code N)" notice, never a panic.
 var ErrChildNotRunning = errors.New("child process is not running")
 
 const (

@@ -79,6 +79,9 @@ type Echo struct {
 	// only, with the target named in the header.
 	Agent     string
 	Delivered bool
+	// Decision is the request id when this echo answers a decision rather than
+	// steers an agent; such echoes take no instruction_delivered slot.
+	Decision string
 }
 
 // Lane is the row family of one transcript line. The viewport gutter draws the
@@ -677,7 +680,7 @@ func dropSystemRows(ls []Line) []Line {
 // toolRun is the sequence-group scan: how many consecutive settled calls of the
 // same tool start at i, if that run is long enough to be collapsed. Only calls
 // that resolved to a CompletedCall join a group — an active call is never folded
-// away, and an orphan result keeps its honest "(result only)" row.
+// away, and an orphan result keeps its honest "(orphan result)" row.
 func toolRun(tl []TimelineItem, i int, done map[string]CompletedCall) []TimelineItem {
 	if _, ok := groupableCall(tl[i], done); !ok {
 		return nil

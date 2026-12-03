@@ -527,7 +527,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			agent: -1, disc: -1, id: hitDetailItem + strconv.Itoa(i),
 		})
 	}
-	hint := "[ ] tabs · o open"
+	hint := "tab · [ ] tabs · o open"
 	if replay {
 		// Replay swallows every one of those keys; the arrows still move.
 		hint = "↑↓ move"

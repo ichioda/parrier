@@ -115,15 +115,15 @@ oldest one takes the keys and the banner shows how many more are queued.
 | --- | --- |
 | <kbd>Enter</kbd> | Send the draft as an instruction: to the lead, or to the agent whose chat is open |
 | <kbd>Esc</kbd> | Interrupt the lead's current call; the run continues. In an agent's chat, returns to the lead's chat. |
-| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause or resume the run. Pausing cancels the call in flight. |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause or resume the run. Pausing cancels any call in flight. |
 | <kbd>x</kbd> | Arm a pause of the agent selected in the rail, on an empty box: press <kbd>x</kbd>, then <kbd>Enter</kbd> |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Stop the run, then confirm with <kbd>y</kbd> |
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> | Start another run; this one keeps running |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Switch to another run |
 | <kbd>Tab</kbd> | Move between the prompt and the transcript |
 | <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd> | Scroll the transcript |
-| <kbd>[</kbd> <kbd>]</kbd> | Side tabs: findings, to-do, notes |
-| <kbd>o</kbd> or <kbd>Enter</kbd> | Open the selected item; <kbd>y</kbd> copies it |
+| <kbd>[</kbd> <kbd>]</kbd> | Side tabs: findings, to-do, notes. Press <kbd>Tab</kbd> first: with the prompt focused they are text |
+| <kbd>o</kbd> or <kbd>Enter</kbd> | Open the selected item (<kbd>o</kbd> after <kbd>Tab</kbd>); <kbd>y</kbd> copies it |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Expand the agent rail, or dock it again |
 | <kbd>Space</kbd> | Fold a branch of the agent rail |
 | <kbd>!</kbd> | System log, every notice with sequence numbers |
@@ -136,7 +136,7 @@ vuln-0003 as the admin user" works as written.
 
 | Command | Action |
 | --- | --- |
-| `/pause` · `/resume` | Pause or resume the run, the same as <kbd>Ctrl</kbd>+<kbd>P</kbd> |
+| `/pause` · `/resume` | Pause the run · resume it, including any agent paused with <kbd>x</kbd> |
 | `/seize` | Stop the run, after a confirm |
 | `/findings` | Count findings by severity |
 | `/report` | Show where the run's report and artifacts are |
