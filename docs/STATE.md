@@ -11,7 +11,7 @@ change that makes it false ([rules](../CONTRIBUTING.md#5-keep-the-state-true)).
 
 Specs that are draft, approved or in progress. Each line: spec link · status · owner.
 
-- [2026-12-03-chat-control-design.md](superpowers/specs/2026-12-03-chat-control-design.md) · in-progress · george
+None. The chat control spec is done (see Decisions).
 
 ## Known issues
 
@@ -29,6 +29,10 @@ Specs that are draft, approved or in progress. Each line: spec link · status ·
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-03: Operator messages to the lead are queued in the controller and drained by
+  the lead's model gate, like worker steers; the gate emits `instruction_delivered`, so
+  the echo dot reports what the engine read. Single-key shortcuts arm and Enter confirms,
+  and decision ids must match a pending request. ([chat-control spec](superpowers/specs/2026-12-03-chat-control-design.md))
 - 2026-12-03: Quality gates are `make check` locally, in CI and (as
   `make quick`) in a Claude Code Stop hook. Repo state is enforced by Go tests in
   `internal/repostate`, not a separate tool, so the gate runs anywhere Go runs.

@@ -82,7 +82,7 @@ To run from source instead, clone the repo and use `./parrier.sh build` then
 | `/model` `/depth` `/posture` `/coverage` | Providers and per-role models, scan depth, traffic posture, coverage |
 | `/runmode` | Full auto, or interactive with approvals |
 | `/proxy` | Proxy pool |
-| `/pause` `/resume` `/steer <agent> <text>` | Control a live run |
+| `/pause` `/resume` `/btw @agent <text>` `/steer <agent> <text>` `/stop-agent <agent>` | Control a live run, or one agent in it |
 | `/findings` `/report` `/extend` | Results and follow-ups |
 | <kbd>ctrl</kbd>+<kbd>r</kbd> · <kbd>?</kbd> | Past runs · all keys |
 

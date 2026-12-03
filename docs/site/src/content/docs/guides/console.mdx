@@ -100,20 +100,23 @@ When a request or a question from the lead is waiting and the box is empty:
 
 | Key | Action |
 | --- | --- |
-| <kbd>y</kbd> / <kbd>n</kbd> | Approve or deny the request |
-| <kbd>1</kbd>–<kbd>9</kbd> | Pick one of the offered answers |
-| Text, then <kbd>Enter</kbd> | Answer in your own words |
+| <kbd>y</kbd> / <kbd>n</kbd> | Arm approve or deny, then <kbd>Enter</kbd> confirms |
+| <kbd>1</kbd>–<kbd>9</kbd> | Arm one of the offered answers, then <kbd>Enter</kbd> confirms |
+| Text, then <kbd>Enter</kbd> | Answer in your own words, in the chat of the agent that asked |
 
-<kbd>Esc</kbd> never counts as a denial. With several requests waiting, the oldest one
-takes the keys and the banner shows how many more are queued.
+A key that arms an action shows what it will do and "enter confirms". Any other key
+drops the armed action and is typed as text, so typing never approves or denies by
+accident. <kbd>Esc</kbd> never counts as a denial. With several requests waiting, the
+oldest one takes the keys and the banner shows how many more are queued.
 
 ## During a run
 
 | Key | Action |
 | --- | --- |
-| <kbd>Enter</kbd> | Send the draft to the lead as an instruction |
-| <kbd>Esc</kbd> | Interrupt the current call; the run continues |
-| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause or resume without cancelling |
+| <kbd>Enter</kbd> | Send the draft as an instruction: to the lead, or to the agent whose chat is open |
+| <kbd>Esc</kbd> | Interrupt the lead's current call; the run continues. In an agent's chat, returns to the lead's chat. |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause or resume the run. Pausing cancels the call in flight. |
+| <kbd>x</kbd> | Arm a pause of the agent selected in the rail, on an empty box: press <kbd>x</kbd>, then <kbd>Enter</kbd> |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Stop the run, then confirm with <kbd>y</kbd> |
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> | Start another run; this one keeps running |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Switch to another run |
@@ -123,7 +126,6 @@ takes the keys and the banner shows how many more are queued.
 | <kbd>o</kbd> or <kbd>Enter</kbd> | Open the selected item; <kbd>y</kbd> copies it |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Expand the agent rail, or dock it again |
 | <kbd>Space</kbd> | Fold a branch of the agent rail |
-| <kbd>x</kbd> | Stop the agent selected in the rail, after a <kbd>y</kbd> |
 | <kbd>!</kbd> | System log, every notice with sequence numbers |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd> | Compact or comfortable density |
 
@@ -134,7 +136,7 @@ vuln-0003 as the admin user" works as written.
 
 | Command | Action |
 | --- | --- |
-| `/pause` · `/resume` | Pause or resume the run |
+| `/pause` · `/resume` | Pause or resume the run, the same as <kbd>Ctrl</kbd>+<kbd>P</kbd> |
 | `/seize` | Stop the run, after a confirm |
 | `/findings` | Count findings by severity |
 | `/report` | Show where the run's report and artifacts are |
@@ -144,14 +146,17 @@ vuln-0003 as the admin user" works as written.
 
 | Command | Action |
 | --- | --- |
-| `/btw <agent>` | Show that agent's conversation in the transcript |
-| `/btw [@agent] <text>` | Tell one agent something, or the lead when you name none |
-| `/steer <agent> <text>` | Send one worker an instruction. `/steer ! …` interrupts its current call first. |
+| `/btw @agent <text>` | Tell one agent something. The `@` is required; `@lead` reaches the lead. The run keeps going. |
+| `/btw @agent` | Open that agent's chat, with nothing sent |
+| `/steer <agent> <text>` | Send one worker an instruction. `/steer ! <agent> …` interrupts its current call first. |
 | `/stop-agent <agent>` | Cancel one worker's in-flight call |
 | `/extend-worker <agent> <turns> [usd]` | Raise a live worker's turn or budget cap |
 
-While you are looking at a worker's conversation, <kbd>Esc</kbd> pauses that worker
-and returns to the lead. A second <kbd>Esc</kbd> interrupts the run as usual.
+Each message you send shows `○ queued` until the model reads it, then `● delivered`.
+A message to a worker that is not running is refused, not queued.
+
+Any `/word` the console does not know, such as `/quit` during a run, is sent as
+plain text, so an instruction that starts with a slash still reaches the agent.
 
 ## Past runs
 
