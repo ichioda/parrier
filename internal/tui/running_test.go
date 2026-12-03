@@ -1346,4 +1346,29 @@ func TestWriteVerbTimesOut(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("write took %v", d)
 	}
+	// A partial line may be in the pipe: later writes must be refused fast.
+	start = time.Now()
+	err = sup.SendStopAgent("recon")
+	if err == nil || !strings.Contains(err.Error(), "engine is not reading controls") || time.Since(start) > time.Second {
+		t.Fatalf("second write err = %v after %v, want an immediate refusal", err, time.Since(start))
+	}
+}
+
+func TestEchoBaselineOnAttach(t *testing.T) {
+	sup, pr := pipeSupervisor(t)
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	r := runningFixture(t, 120, 30, events.NewRunStarted("run-x", "example.com", "m", "high", 10),
+		events.NewInstructionDelivered("lead", 3))
+	r.sup = sup
+	r.render() // the attached screen has already read the file
+	if err := r.submitDraft("fresh msg"); err != nil {
+		t.Fatal(err)
+	}
+	if out := stripANSI(r.render()); !strings.Contains(out, "○ queued") || r.echoes[0].Delivered {
+		t.Fatalf("pre-attach deliveries marked the echo delivered:\n%s", out)
+	}
+	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
+	if out := stripANSI(r.render()); !strings.Contains(out, "● delivered") {
+		t.Fatalf("new delivery did not flip the dot:\n%s", out)
+	}
 }

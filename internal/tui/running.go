@@ -179,6 +179,7 @@ type runScreen struct {
 	exited             *ExitResult
 	notices            []sysMsg
 	echoes             []Echo
+	echoBase           map[string]int // Delivered count per target before this screen's first echo to it
 	// armed is the launch echo (seedArmed), kept apart from echoes, which holds
 	// only what the operator typed mid-run.
 	armed      *Echo
@@ -472,7 +473,7 @@ func (r *runScreen) track(snap Snapshot, now time.Time) {
 			k = "lead"
 		}
 		used[k]++
-		if used[k] <= snap.Delivered[k] {
+		if used[k] <= snap.Delivered[k]-r.echoBase[k] {
 			r.echoes[i].Delivered = true
 		}
 	}
@@ -1524,8 +1525,25 @@ func (r *runScreen) sendFreeformDecision(id, text string) {
 	r.clearPrompt()
 	r.jumpToTail()
 	if r.sendDecision(id, text, "once") {
-		r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text})
+		r.addEcho(r.agentFilter, snap, text)
 	}
+}
+
+// addEcho records a sent instruction. The first echo to a target pins that
+// target's pre-existing delivered count: the events file also holds deliveries
+// from before this screen attached, which must not mark this echo delivered.
+func (r *runScreen) addEcho(agent string, snap Snapshot, text string) {
+	k := agent
+	if k == "" {
+		k = "lead"
+	}
+	if r.echoBase == nil {
+		r.echoBase = map[string]int{}
+	}
+	if _, ok := r.echoBase[k]; !ok {
+		r.echoBase[k] = snap.Delivered[k]
+	}
+	r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: text})
 }
 
 func (r *runScreen) notice(text string) {
@@ -1620,7 +1638,7 @@ func (r *runScreen) submit() tea.Cmd {
 		r.notice(err.Error())
 		return nil
 	}
-	r.echoes = append(r.echoes, Echo{Agent: r.agentFilter, Seq: snap.Seq, At: time.Now(), Text: text})
+	r.addEcho(r.agentFilter, snap, text)
 	// Send implies continue: an interrupted/paused run resumes behind the queued
 	// instruction, in that order, so the engine drains it at the next model call.
 	if r.pausedNow() {
@@ -1695,7 +1713,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		if who == "" {
 			who = "lead (broadcast)"
 		}
-		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg})
+		r.addEcho(agent, snap, msg)
 		r.notice("/btw sent to " + who + " · lands on its next model call")
 		return nil
 	case "steer":
@@ -1719,7 +1737,7 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 			r.notice(err.Error())
 			return nil
 		}
-		r.echoes = append(r.echoes, Echo{Agent: agent, Seq: snap.Seq, At: time.Now(), Text: msg})
+		r.addEcho(agent, snap, msg)
 		note := "/steer sent to " + agent + " · lands on its next model call"
 		if interrupt {
 			note = "/steer sent to " + agent + " · preempts its current turn"

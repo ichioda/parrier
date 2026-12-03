@@ -293,6 +293,8 @@ type ExitResult struct {
 
 // ErrChildNotRunning is returned by every control verb once the child is gone.
 // The TUI turns it into the honest "child exited (code N)" notice, never a panic.
+var errNotReading = errors.New("engine is not reading controls")
+
 var ErrChildNotRunning = errors.New("child process is not running")
 
 const (
@@ -327,9 +329,12 @@ type Supervisor struct {
 	cfg     RunConfig
 	runName string
 
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	stdin   *os.File
+	mu    sync.Mutex
+	cmd   *exec.Cmd
+	stdin *os.File
+	// broken: a write hit its deadline, so a partial line may sit in the pipe;
+	// every later control write is refused rather than appended to it.
+	broken  bool
 	logFile *os.File
 	runDir  string
 	logPath string
@@ -558,18 +563,27 @@ func (s *Supervisor) writeVerb(v controlVerb) error {
 	s.mu.Lock()
 	stdin := s.stdin
 	ok := s.started && !s.exited && stdin != nil
+	broken := s.broken
 	s.mu.Unlock()
 	if !ok {
 		return ErrChildNotRunning
 	}
+	if broken {
+		return errNotReading
+	}
 	// A child that stops reading would block this write forever; bound it.
+	// ponytail: SetWriteDeadline is unsupported on Windows anonymous pipes
+	// (ErrNoDeadline, ignored here), so this guard is Unix-only.
 	_ = stdin.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := stdin.Write(line); err != nil {
 		if errors.Is(err, os.ErrClosed) {
 			return ErrChildNotRunning
 		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return errors.New("engine is not reading controls")
+			s.mu.Lock()
+			s.broken = true
+			s.mu.Unlock()
+			return errNotReading
 		}
 		return fmt.Errorf("control write %s: %w", v.Type, err)
 	}
