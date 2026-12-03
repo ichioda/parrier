@@ -44,13 +44,8 @@ Needs Docker with Compose v2. The installer pulls the published images and adds 
 `parrier` launcher to `~/.parrier`; nothing else lands on your machine.
 
 ```bash
-# Linux
+# Linux / macOS
 curl -fsSL https://parrier.udp.re/install | sh
-```
-
-```bash
-# macOS
-curl -fsSL https://parrier.udp.re/install-mac | sh
 ```
 
 ```powershell

@@ -32,11 +32,11 @@ Newest first. One line each: date, decision, why. Link a spec when there is one.
 - 2026-12-03: `parrier update` re-runs the published installer, and the console
   checks that installer's pinned version on start to offer the update. One source
   of truth: the popup offers exactly what `update` installs.
-- 2026-12-03: macOS gets its own installer at `/install-mac`
-  (`install/install-macos.sh`): it starts Docker, handles zsh's PATH and notes
-  Apple Silicon emulation. Its compose file and launcher must equal
-  `install.sh`'s; `internal/repostate` checks it
-  ([spec](superpowers/specs/2026-12-03-macos-installer-design.md)).
+- 2026-12-03: One installer for Linux and macOS (`/install`). On macOS it starts
+  Docker Desktop or OrbStack, adds the launcher to `~/.zprofile` and notes Apple
+  Silicon emulation. A separate `/install-mac` script was tried and dropped: a
+  second copy of the compose file and launcher to keep in step, and one more URL
+  to deploy ([spec](superpowers/specs/2026-12-03-macos-installer-design.md)).
 - 2026-12-03: Operator messages to the lead are queued in the controller and drained by
   the lead's model gate, like worker steers; the gate emits `instruction_delivered`, so
   the echo dot reports what the engine read. Single-key shortcuts arm and Enter confirms,

@@ -50,7 +50,12 @@ Tests stay hermetic (no shell, no network). Version pins agree
 | A. Separate `install-macos.sh` at `/install-mac` | Explicit Mac command, each script simple; shares ~150 lines with `install.sh` |
 | B. First-class Darwin branch inside `install.sh` | No duplication, but no Mac-specific command |
 
-**Chosen:** A (owner's choice). Drift is caught by a repostate test that
+**Superseded (same day):** B. The separate script shipped, then the owner
+folded it into `install.sh`: two copies to keep equal and a second URL to
+deploy cost more than a dedicated Mac command was worth. `/install-mac` was
+never deployed. The goals above hold for `/install` on macOS.
+
+**First chosen:** A (owner's choice). Drift is caught by a repostate test that
 compares the compose and launcher heredocs of both scripts, ignoring the
 installer URL line.
 

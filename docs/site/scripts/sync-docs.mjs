@@ -69,9 +69,9 @@ for (const name of ['banner.png', 'logo.png', 'home.png']) {
 }
 
 // The installers are served from the site root: `curl -fsSL <site>/install | sh`
-// `curl -fsSL <site>/install-mac | sh` and `irm <site>/install.ps1 | iex`. The
-// repo's install/ folder stays the source.
-for (const [from, to] of [['install.sh', 'install'], ['install-macos.sh', 'install-mac'], ['install.ps1', 'install.ps1']]) {
+// (Linux and macOS) and `irm <site>/install.ps1 | iex`. The repo's install/
+// folder stays the source.
+for (const [from, to] of [['install.sh', 'install'], ['install.ps1', 'install.ps1']]) {
 	await copyFile(resolve(here, '../../../install', from), resolve(here, '../public', to));
 	console.log(`copied install/${from} -> public/${to}`);
 }

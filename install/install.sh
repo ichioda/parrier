@@ -1,7 +1,11 @@
 #!/bin/sh
-# Parrier installer.  Usage:
+# Parrier installer for Linux and macOS.  Usage:
 #
 #   curl -fsSL https://parrier.udp.re/install | sh
+#
+# On macOS it also finds and starts Docker Desktop or OrbStack, adds the
+# launcher to ~/.zprofile (zsh) or ~/.bash_profile, and notes that the amd64
+# images run emulated on Apple Silicon.
 #
 # It installs no source and compiles nothing: it writes a docker-compose file
 # and a launcher under ~/.parrier and pulls the published images. Parrier and
@@ -15,6 +19,7 @@
 #                       (e.g. localhost:5000 to test against a local registry)
 #   PARRIER_WITH_SANDBOX=1   also pull the ~3 GB sandbox image now instead of
 #                            on first run
+#   PARRIER_NO_MODIFY_PATH=1 macOS: do not edit ~/.zprofile or ~/.bash_profile
 set -eu
 
 # --- pinned release ----------------------------------------------------------
@@ -84,16 +89,49 @@ spin() {
 banner
 
 # --- preconditions -----------------------------------------------------------
-case "$(uname -s 2>/dev/null)" in
+OS=$(uname -s 2>/dev/null)
+case "$OS" in
     Linux|Darwin) : ;;
     *) die "this installer is for Linux and macOS. On Windows use install.ps1 (see parrier.udp.re)." ;;
 esac
-[ "$(uname -s)" = Darwin ] && note "on macOS, curl -fsSL https://parrier.udp.re/install-mac | sh also starts Docker and sets PATH"
+
+if [ "$OS" = Darwin ]; then
+    # Docker Desktop and OrbStack put the CLI here even when it is not on PATH yet.
+    for d in /usr/local/bin /opt/homebrew/bin "$HOME/.docker/bin" "$HOME/.orbstack/bin"; do
+        [ -x "$d/docker" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+    done
+    have docker || die "Docker is not installed. Install Docker Desktop (docker.com), OrbStack (orbstack.dev) or Colima (brew install colima docker docker-compose), then re-run."
+    # A stopped Docker app is started and waited for (up to 120 s).
+    wait_docker() {
+        n=0
+        while ! docker info >/dev/null 2>&1; do
+            n=$(( n + 2 )); [ "$n" -ge 120 ] && return 1
+            sleep 2
+        done
+    }
+    if ! docker info >/dev/null 2>&1; then
+        if [ -d /Applications/OrbStack.app ]; then app=OrbStack
+        elif [ -d /Applications/Docker.app ]; then app=Docker
+        else die "the Docker daemon is not reachable. Start it (for Colima: colima start), then re-run."
+        fi
+        open -a "$app" || die "could not start $app. Start it by hand, then re-run."
+        spin "starting $app (up to 2 minutes)" wait_docker \
+            || die "$app did not come up in 2 minutes. Wait until it says it is running, then re-run."
+    fi
+fi
 
 have docker || die "Docker is not installed. Install Docker Desktop or Docker Engine, then re-run."
 docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable. Start Docker, then re-run."
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required (the 'docker compose' subcommand). Update Docker."
 step "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null) ready"
+
+# The published images are linux/amd64 only. Pin pulls to that platform so
+# Docker does not warn about the mismatch on arm64 hosts.
+export DOCKER_DEFAULT_PLATFORM=linux/amd64
+if [ "$OS" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+    note "Apple Silicon: the images run emulated (amd64)."
+    note "Docker Desktop → Settings → General → \"Use Rosetta\" makes them much faster."
+fi
 
 # --- write config + launcher -------------------------------------------------
 mkdir -p "${HOME_DIR}/bin" "${HOME_DIR}/runs" "${HOME_DIR}/targets" "${HOME_DIR}/config"
@@ -205,6 +243,8 @@ root="${PARRIER_HOME:-$HOME/.parrier}"
 compose="$root/docker-compose.yml"
 
 export PARRIER_HOST_RUNS_DIR="${PARRIER_HOST_RUNS_DIR:-$root/runs}"
+# The images are linux/amd64 only; saying so keeps arm64 hosts from warning.
+export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}"
 export PARRIER_HOST_TARGETS_DIR="${PARRIER_HOST_TARGETS_DIR:-$root/targets}"
 mkdir -p "$PARRIER_HOST_RUNS_DIR" "$PARRIER_HOST_TARGETS_DIR"
 
@@ -260,8 +300,27 @@ printf '\n  %s✓ installed%s  %sv%s%s\n\n' "$GRN" "$RST" "$DIM" "$VERSION" "$RS
 printf '  %sstart%s          parrier chat\n' "$BOLD" "$RST"
 printf '  %smodel%s          /model in the console: pick a provider, paste a key\n' "$BOLD" "$RST"
 printf '  %supdate%s         parrier update\n' "$BOLD" "$RST"
-if ! printf '%s' ":${PATH}:" | grep -q ":${HOME_DIR}/bin:"; then
-    printf '\n  %sadd to PATH%s     echo '\''export PATH="%s/bin:$PATH"'\'' >> ~/.profile && . ~/.profile\n' \
-        "$BOLD" "$RST" "${HOME_DIR}"
+# --- PATH --------------------------------------------------------------------
+# Linux: print the line to add. macOS: its default shell (zsh) reads
+# ~/.zprofile, not ~/.profile, so add the launcher there once, marked so a
+# re-run finds it.
+line="export PATH=\"${HOME_DIR}/bin:\$PATH\" # parrier"
+if printf '%s' ":${PATH}:" | grep -q ":${HOME_DIR}/bin:"; then
+    :
+elif [ "$OS" != Darwin ]; then
+    printf '\n  %sadd to PATH%s     echo '\''%s'\'' >> ~/.profile && . ~/.profile\n' "$BOLD" "$RST" "$line"
+else
+    case "${SHELL:-/bin/zsh}" in
+        */bash) profile="$HOME/.bash_profile" ;;
+        *)      profile="$HOME/.zprofile" ;;
+    esac
+    if [ "${PARRIER_NO_MODIFY_PATH:-0}" = "1" ]; then
+        printf '\n  %sadd to PATH%s     echo '\''%s'\'' >> %s\n' "$BOLD" "$RST" "$line" "$profile"
+    elif grep -qsF "$line" "$profile"; then
+        printf '\n  %sopen a new terminal%s to use parrier\n' "$BOLD" "$RST"
+    else
+        printf '\n%s\n' "$line" >> "$profile"
+        printf '\n  %sPATH%s           added to %s · open a new terminal to use parrier\n' "$BOLD" "$RST" "$profile"
+    fi
 fi
 printf '\n'
