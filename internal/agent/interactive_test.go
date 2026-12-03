@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"parrier/internal/events"
 )
@@ -159,5 +160,56 @@ func TestCoalesceLead(t *testing.T) {
 	}
 	if text != "scan example.com\n\nfocus on payment" {
 		t.Fatalf("folded text=%q", text)
+	}
+}
+
+func TestStaleDecisionDoesNotBlockControls(t *testing.T) {
+	ctrl := events.NewController(events.ControllerHooks{})
+	in := strings.NewReader(`{"type":"decision","id":"op-stale","decision":"approve"}` + "\n" + `{"type":"seize"}` + "\n")
+	done := make(chan struct{})
+	go func() {
+		serveLeadControl(context.Background(), in, ctrl, nil, nil, make(chan OperatorItem, decisionBuffer), func(string) {})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("serveLeadControl blocked")
+	}
+	if s, _ := ctrl.Seized(); !s {
+		t.Fatal("seize not applied")
+	}
+}
+
+func TestDecisionQueueFullIsDropped(t *testing.T) {
+	ctrl := events.NewController(events.ControllerHooks{})
+	ch := make(chan OperatorItem, 1)
+	ch <- OperatorItem{ID: "x"}
+	var notices []string
+	in := strings.NewReader(`{"type":"decision","id":"op-1","decision":"approve"}` + "\n" + `{"type":"pause"}` + "\n")
+	serveLeadControl(context.Background(), in, ctrl, nil, nil, ch, func(s string) { notices = append(notices, s) })
+	if len(notices) != 1 || !strings.Contains(notices[0], "decision op-1 ignored") {
+		t.Fatalf("notices=%v", notices)
+	}
+	if !ctrl.Paused() {
+		t.Fatal("pause not applied")
+	}
+}
+
+func TestDecisionBeforeWaitStillApplies(t *testing.T) {
+	l := &LeadLoop{pending: map[string]pendingInterrupt{"op-1": {EinoID: "e1", Kind: "approval"}}}
+	ch := make(chan OperatorItem, decisionBuffer)
+	ch <- OperatorItem{ID: "op-old", Kind: KindDecision}
+	ch <- OperatorItem{ID: "op-1", Kind: KindDecision, Decision: "approve"}
+	var notices []string
+	notice := func(s string) { notices = append(notices, s) }
+	if acceptDecision(l, <-ch, notice) {
+		t.Fatal("stale id accepted")
+	}
+	if !acceptDecision(l, <-ch, notice) {
+		t.Fatal("pending id rejected")
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "decision op-old ignored · no pending request") {
+		t.Fatalf("notices=%v", notices)
 	}
 }

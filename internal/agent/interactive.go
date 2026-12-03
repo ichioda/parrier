@@ -155,10 +155,14 @@ func serveLeadControl(ctx context.Context, r io.Reader, ctrl *events.Controller,
 				}
 				continue
 			}
+			// Never block: the run loop only reads decisionCh while parked on
+			// an interrupt, and a stuck send would starve pause/resume/seize.
 			select {
 			case decisionCh <- item:
-			case <-ctx.Done():
-				return
+			default:
+				if notice != nil {
+					notice("decision " + item.ID + " ignored · too many queued answers")
+				}
 			}
 		case KindSteer:
 			if item.targetsLead() {

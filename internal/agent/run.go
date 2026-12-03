@@ -1187,7 +1187,7 @@ func RunHeadless(ctx context.Context, opts Options) (Result, error) {
 
 	// Operator control plane: pause/resume/seize gate the model through ctrl;
 	// lead steer and decisions drive the LeadLoop (push + resume).
-	decisionCh := make(chan OperatorItem)
+	decisionCh := make(chan OperatorItem, decisionBuffer)
 	if opts.Stdin != nil {
 		go serveLeadControl(ctx, opts.Stdin, ctrl, lead, workerReg, decisionCh, func(text string) {
 			emit(events.NewAgentMessage("control", text))
@@ -1210,6 +1210,9 @@ func RunHeadless(ctx context.Context, opts Options) (Result, error) {
 	for errors.Is(runErr, ErrAwaitingDecision) && opts.Stdin != nil {
 		select {
 		case item := <-decisionCh:
+			if !acceptDecision(lead, item, func(text string) { emit(events.NewAgentMessage("control", text)) }) {
+				continue
+			}
 			lead.Push(item)
 			runErr = lead.Resume(ctx)
 		case <-ctx.Done():
@@ -1594,4 +1597,18 @@ func workerStateLine(reg *WorkerRegistry) string {
 		parts = append(parts, fmt.Sprintf("results ready: %d (call wait_for_workers)", ready))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// decisionBuffer lets answers arrive while the run loop is not parked on an
+// interrupt without blocking the control reader.
+const decisionBuffer = 16
+
+// acceptDecision reports whether item answers a pending request; otherwise it
+// emits an operator notice and the caller keeps waiting.
+func acceptDecision(lead *LeadLoop, item OperatorItem, notice func(string)) bool {
+	if lead.HasPending(item.ID) {
+		return true
+	}
+	notice("decision " + item.ID + " ignored · no pending request with that id")
+	return false
 }
