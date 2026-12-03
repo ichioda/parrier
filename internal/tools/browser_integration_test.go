@@ -16,7 +16,7 @@ func TestBrowserRealHostArgvPathWithFakeSidecar(t *testing.T) {
 	}
 	t.Setenv("PARRIER_BROWSER_HELPER", "1")
 	executor := sandboxtest.LocalRunner{Dir: t.TempDir()}
-	tool, err := newBrowserTool(executor, nil, os.Args[0], nil)
+	tool, err := newBrowserTool(executor, nil, os.Args[0], nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

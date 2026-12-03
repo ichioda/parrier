@@ -245,7 +245,7 @@ func (f *fakeArgvRunner) ExecArgv(_ context.Context, program string, args []stri
 
 func TestBrowserSidecarAndUnavailable(t *testing.T) {
 	fake := &fakeArgvRunner{result: sandbox.Result{Output: "snapshot ok"}}
-	tl, err := newBrowserTool(fake, policy.NewChecker(policy.Rules{BannedDomains: []string{"gov"}}), "agent-browser", nil)
+	tl, err := newBrowserTool(fake, policy.NewChecker(policy.Rules{BannedDomains: []string{"gov"}}), "agent-browser", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,9 +260,59 @@ func TestBrowserSidecarAndUnavailable(t *testing.T) {
 		t.Fatal("banned browser URL accepted")
 	}
 	missing := &fakeArgvRunner{err: exec.ErrNotFound}
-	missingTool, _ := newBrowserTool(missing, nil, "agent-browser", nil)
+	missingTool, _ := newBrowserTool(missing, nil, "agent-browser", nil, "")
 	if _, err := missingTool.InvokableRun(context.Background(), `{"args":["snapshot"]}`); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("unavailable: %v", err)
+	}
+}
+
+func TestBrowserToolAutoSessionIsolation(t *testing.T) {
+	ws, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeArgvRunner{result: sandbox.Result{Output: "ok"}}
+	checker := policy.NewChecker(policy.Rules{BannedDomains: []string{"gov"}})
+	built, err := Build(Config{
+		Workspace:  ws,
+		Executor:   sandboxtest.LocalRunner{Dir: ws.Root},
+		ArgvRunner: fake,
+		Checker:    checker,
+		AgentName:  "worker/1",
+		Shared:     &SharedState{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var browserTool tool.InvokableTool
+	for _, tl := range built {
+		info, err := tl.Info(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Name == "browser" {
+			browserTool = tl
+			break
+		}
+	}
+	if browserTool == nil {
+		t.Fatal("browser tool missing from Build output")
+	}
+	if _, err := browserTool.InvokableRun(context.Background(), `{"args":["open","https://example.com/"]}`); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--session", "worker-1", "open", "https://example.com/"}
+	if strings.Join(fake.args, "|") != strings.Join(want, "|") {
+		t.Fatalf("argv = %v, want %v", fake.args, want)
+	}
+	if _, err := browserTool.InvokableRun(context.Background(), `{"args":["open","https://agency.gov/"]}`); err == nil {
+		t.Fatal("banned browser URL accepted with auto session")
+	}
+	if _, err := browserTool.InvokableRun(context.Background(), `{"args":["close","--all"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.args) != 2 || fake.args[0] != "close" || fake.args[1] != "--all" {
+		t.Fatalf("close --all argv = %v, want [close --all]", fake.args)
 	}
 }
 

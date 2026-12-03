@@ -317,7 +317,7 @@ func Build(cfg Config) ([]tool.InvokableTool, error) {
 	if sr, ok := cfg.Executor.(sandbox.SessionRunner); ok {
 		browserSess = cfg.Shared.browserSess(sr, cfg.Workspace.Root, cfg.Browser)
 	}
-	browserTool, err := newBrowserTool(cfg.ArgvRunner, cfg.Checker, cfg.Browser, browserSess)
+	browserTool, err := newBrowserTool(cfg.ArgvRunner, cfg.Checker, cfg.Browser, browserSess, cfg.AgentName)
 	if err != nil {
 		return nil, err
 	}

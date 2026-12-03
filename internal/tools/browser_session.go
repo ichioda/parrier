@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -168,7 +170,10 @@ func (b *browserSession) do(ctx context.Context, args []string, timeout time.Dur
 
 	id := b.nextID.Add(1)
 	req, err := json.Marshal(map[string]any{
-		"id": id, "binary": b.binary, "argv": args, "timeout": int(timeout.Seconds()),
+		"id":      id,
+		"binary":  b.binary,
+		"argv":    args,
+		"timeout": max(1, int(math.Ceil(timeout.Seconds()))),
 	})
 	if err != nil {
 		return sandbox.Result{}, err
@@ -190,6 +195,9 @@ func (b *browserSession) do(ctx context.Context, args []string, timeout time.Dur
 			var resp brokerResponse
 			if json.Unmarshal([]byte(line), &resp) != nil || resp.ID != id {
 				continue // stray or stale line; keep waiting for ours
+			}
+			if resp.Code == -1 && strings.HasPrefix(resp.Err, "broker: binary not found:") {
+				return sandbox.Result{}, fmt.Errorf("%w: %s", exec.ErrNotFound, resp.Err)
 			}
 			out := resp.Out
 			if resp.Err != "" {
@@ -213,9 +221,16 @@ func (b *browserSession) do(ctx context.Context, args []string, timeout time.Dur
 	}
 }
 
-// markDead flags the session so the next do() restarts it. Called with mu
-// held (from do/ensureStarted).
-func (b *browserSession) markDead(reason string) { b.dead = reason }
+// markDead flags the session so the next do() restarts it, and immediately
+// stops any running container so a wedged or canceled Chromium process does
+// not linger until the next call. Called with mu held (from do/ensureStarted).
+func (b *browserSession) markDead(reason string) {
+	b.dead = reason
+	if b.started {
+		b.runner.StopSession(b.name)
+		b.started = false
+	}
+}
 
 // ensureStarted lays out .browser/ and starts the broker container if it is
 // not already known-healthy. Called with mu held.
