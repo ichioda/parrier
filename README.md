@@ -50,7 +50,7 @@ curl -fsSL https://parrier.udp.re/install | sh
 
 ```powershell
 # Windows (PowerShell)
-irm https://parrier.udp.re/install.ps1 | iex
+irm https://parrier.udp.re/install | iex
 ```
 
 Then open the console and connect a model:

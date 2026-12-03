@@ -1,10 +1,37 @@
 {
+  "rewrites": [
+    {
+      "source": "/install",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*PowerShell.*"
+        }
+      ],
+      "destination": "/install.ps1"
+    },
+    {
+      "source": "/install",
+      "destination": "/install.sh"
+    }
+  ],
   "headers": [
     {
-      "source": "/install(.ps1)?",
+      "source": "/install(.sh|.ps1)?",
       "headers": [
-        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
-        { "key": "Cache-Control", "value": "public, max-age=300" }
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300"
+        },
+        {
+          "key": "Vary",
+          "value": "User-Agent"
+        }
       ]
     }
   ]

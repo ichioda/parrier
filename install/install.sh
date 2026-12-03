@@ -92,7 +92,7 @@ banner
 OS=$(uname -s 2>/dev/null)
 case "$OS" in
     Linux|Darwin) : ;;
-    *) die "this installer is for Linux and macOS. On Windows use install.ps1 (see parrier.udp.re)." ;;
+    *) die "this installer is for Linux and macOS. On Windows, in PowerShell: irm https://parrier.udp.re/install | iex" ;;
 esac
 
 if [ "$OS" = Darwin ]; then

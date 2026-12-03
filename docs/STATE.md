@@ -29,6 +29,10 @@ None. The chat control spec is done (see Decisions).
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-03: One install URL for every OS. The site publishes `/install.sh` and
+  `/install.ps1`; `vercel.json` rewrites `/install` to the PowerShell script when
+  the User-Agent says PowerShell, else to the shell script. `/install` must never
+  be a static file (it would win over the rewrite).
 - 2026-12-03: `parrier update` re-runs the published installer, and the console
   checks that installer's pinned version on start to offer the update. One source
   of truth: the popup offers exactly what `update` installs.

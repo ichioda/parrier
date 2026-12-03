@@ -1,7 +1,10 @@
 #requires -Version 5.1
 # Parrier installer for Windows.  Usage:
 #
-#   irm https://parrier.udp.re/install.ps1 | iex
+#   irm https://parrier.udp.re/install | iex
+#
+# The site serves this file at /install to PowerShell (by User-Agent) and at
+# /install.ps1 to anyone.
 #
 # It installs no source and compiles nothing: it writes a docker-compose file
 # and a launcher under %USERPROFILE%\.parrier and pulls the published images.
@@ -227,7 +230,7 @@ $composePath = Join-Path $HomeDir 'docker-compose.yml'
 # runs the engine container.
 $launchPs1 = @'
 #requires -Version 5.1
-# Parrier launcher (Windows). Installed by parrier.udp.re/install.ps1.
+# Parrier launcher (Windows). Installed by parrier.udp.re/install.
 $ErrorActionPreference = 'Stop'
 $root = if ($env:PARRIER_HOME) { $env:PARRIER_HOME } else { Join-Path $HOME '.parrier' }
 $compose = Join-Path $root 'docker-compose.yml'

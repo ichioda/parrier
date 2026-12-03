@@ -2,7 +2,7 @@
 // docs/. The source files stay the single place to edit; the generated pages are
 // gitignored and rebuilt on every `dev` and `build`.
 
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 const here = import.meta.dirname;
@@ -68,10 +68,15 @@ for (const name of ['banner.png', 'logo.png', 'home.png']) {
 	console.log(`copied assets/${name} -> src/assets/brand/${name}`);
 }
 
-// The installers are served from the site root: `curl -fsSL <site>/install | sh`
-// (Linux and macOS) and `irm <site>/install.ps1 | iex`. The repo's install/
-// folder stays the source.
-for (const [from, to] of [['install.sh', 'install'], ['install.ps1', 'install.ps1']]) {
+// The installers are published as /install.sh and /install.ps1. /install is no
+// file: vercel.json rewrites it by User-Agent (PowerShell gets install.ps1,
+// curl and everything else install.sh), so one URL serves every OS:
+// `curl -fsSL <site>/install | sh` and `irm <site>/install | iex`. A static
+// /install would win over the rewrite, so never publish one. The repo's
+// install/ folder stays the source.
+for (const [from, to] of [['install.sh', 'install.sh'], ['install.ps1', 'install.ps1']]) {
 	await copyFile(resolve(here, '../../../install', from), resolve(here, '../public', to));
 	console.log(`copied install/${from} -> public/${to}`);
 }
+// An older build published /install as a file; remove it so the rewrite runs.
+await rm(resolve(here, '../public/install'), { force: true });
