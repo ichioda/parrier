@@ -49,7 +49,7 @@ services:
       # The exact image references the proxy may create or pull. The SecLists
       # and lab tags are always allowed; the stock sandbox can be replaced from
       # the host env.
-      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-ichioda/parrier-sandbox:0.1.2},parrier-sandbox:local,parrier-lab:local
+      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-ichioda/parrier-sandbox:0.1.3},parrier-sandbox:local,parrier-lab:local
       PARRIER_PROXY_SANDBOX_NETWORK: parrier-sandbox-egress
       PARRIER_PROXY_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
       PARRIER_PROXY_RUNS_ROOT: ${PARRIER_HOST_RUNS_DIR:?run parrier.ps1 or parrier.sh}

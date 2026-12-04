@@ -186,7 +186,7 @@ func TestHostOf(t *testing.T) {
 
 func TestIPLiteralsAndPrivate(t *testing.T) {
 	c := NewChecker(DefaultRules())
-	for host, private := range map[string]bool{"127.0.0.1": true, "10.1.2.3": true, "172.16.0.1": true, "8.8.8.8": false, "::1": true} {
+	for host, private := range map[string]bool{"127.0.0.1": true, "10.1.3.3": true, "172.16.0.1": true, "8.8.8.8": false, "::1": true} {
 		v := c.Check(host)
 		if v.Banned {
 			t.Errorf("%s unexpectedly banned", host)

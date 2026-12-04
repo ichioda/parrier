@@ -26,7 +26,7 @@ INSTALL (PORTABLE)
 
    The extracted folder is the installation. Nothing is copied to
    %LOCALAPPDATA%. The installer verifies the checksums, loads the Parrier/proxy
-   images, downloads ichioda/parrier-sandbox:0.1.2 if it is not already
+   images, downloads ichioda/parrier-sandbox:0.1.3 if it is not already
    present (~6 GB), creates parrier.cmd here, and adds this folder to your user
    PATH. A reinstall with the sandbox already present skips the download.
 
