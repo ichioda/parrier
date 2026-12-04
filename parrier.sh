@@ -14,6 +14,15 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 compose="$root/docker-compose.yml"
 
+# Docker Desktop and OrbStack keep the CLI and its credential helpers here, and
+# only login shells have them on PATH. Without the helper ~/.docker/config.json
+# names, builds and pulls fail ("docker-credential-desktop" not found). The
+# installed launcher does the same.
+for d in /usr/local/bin /opt/homebrew/bin "$HOME/.docker/bin" "$HOME/.orbstack/bin"; do
+    if [ -d "$d" ]; then case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; fi
+done
+export PATH
+
 # host_dir <value>: create the directory and print its absolute path. Relative
 # values are resolved against the repo root.
 host_dir() {
