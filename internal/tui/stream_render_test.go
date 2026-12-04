@@ -58,9 +58,9 @@ func TestStreamedDeltasRenderAsLiveTail(t *testing.T) {
 	if ti < 0 || mi < 0 || ti > mi {
 		t.Fatalf("want the thought above the answer, got thought@%d answer@%d:\n%s", ti, mi, dump)
 	}
-	// The thought row is styled as a final thought is: dim-italic.
+	// The thought row is styled as a final thought is: subtle border guide + dim-italic.
 	th := newTheme(true)
-	want := th.dimItalic.Render("Weighing the login flow first.")
+	want := th.border.Render("┊ ") + th.dimItalic.Render("Weighing the login flow first.")
 	found := false
 	for _, l := range lines {
 		if l.Text == want {
@@ -68,7 +68,7 @@ func TestStreamedDeltasRenderAsLiveTail(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("thought tail is not dim-italic like ItemThought:\n%s", dump)
+		t.Fatalf("thought tail does not match ItemThought styling:\n%s", dump)
 	}
 }
 

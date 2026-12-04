@@ -88,6 +88,7 @@ type theme struct {
 	selected   lipgloss.Style
 	box        lipgloss.Style
 	chip       lipgloss.Style
+	border     lipgloss.Style
 	ta         textarea.Styles
 	ti         textinput.Styles
 	dark       bool
@@ -129,6 +130,7 @@ func newTheme(isDark bool) theme {
 	t.markBlade = lipgloss.NewStyle().Foreground(bone)
 	t.markStrike = lipgloss.NewStyle().Foreground(strike)
 	t.muted = lipgloss.NewStyle().Foreground(dim)
+	t.border = lipgloss.NewStyle().Foreground(border)
 	t.selected = lipgloss.NewStyle().Foreground(accent).Bold(true)
 	t.box = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).

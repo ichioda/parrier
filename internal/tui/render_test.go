@@ -89,10 +89,11 @@ func TestTranscriptGrammar(t *testing.T) {
 	dump := plainText(lines)
 
 	for _, want := range []string{
-		"lead · orchestrator",
+		"◉ lead · orchestrator",
 		"Starting on the login flow.",
 		"frida spawn hook",
-		"▲ CRITICAL · SSL pinning bypassed",
+		"▌ ▲ CRITICAL · lead",
+		"▌ SSL pinning bypassed",
 	} {
 		if !strings.Contains(dump, want) {
 			t.Fatalf("transcript missing %q:%s%s", want, "\n", dump)
@@ -215,12 +216,13 @@ func TestExpandToggleChangesDump(t *testing.T) {
 
 	expanded, lines := renderStr(t, snap, renderOpts{Expanded: map[string]bool{"t0": true}})
 	for _, want := range []string{
-		"run (exec_command) · lead · ✓ 4.2s", // the raw name survives in the detail
-		"command → $ id -a",
-		"timeout_secs → 30",
-		"uid=0(root)",
-		"── output ──",
-		"raw ⌄",
+		"▾ run (exec_command) · lead", // the raw name survives in the detail
+		"✓ 4.2s",
+		"│ command → $ id -a",
+		"│ timeout_secs → 30",
+		"│ uid=0(root)",
+		"│ ── output ──",
+		"╰ raw ⌄",
 	} {
 		if !strings.Contains(expanded, want) {
 			t.Fatalf("expanded dump missing %q:\n%s", want, expanded)
@@ -247,7 +249,7 @@ func TestExpandToggleChangesDump(t *testing.T) {
 
 	// Opening the raw fold is the second tier: the full JSON, bounded.
 	raw, rawLines := renderStr(t, snap, renderOpts{Expanded: map[string]bool{"t0": true, "t0:raw": true}})
-	if !strings.Contains(raw, "raw ⌃") || !strings.Contains(raw, `"timeout_secs": 30`) || !strings.Contains(raw, `"extra"`) {
+	if !strings.Contains(raw, "╰ raw ⌃") || !strings.Contains(raw, `"timeout_secs": 30`) || !strings.Contains(raw, `"extra"`) {
 		t.Fatalf("raw fold did not render the full JSON:\n%s", raw)
 	}
 	if !strings.Contains(raw, "second result line") {
@@ -289,19 +291,16 @@ func TestToolTiers(t *testing.T) {
 		}
 	}
 
-	// Collapsed: `▸ action · duration ✓` — the tool as a phrase, not its API name.
+	// Collapsed: `▸ action           duration ✓` — the tool as a phrase with right-aligned metadata.
 	collapsed := ansi.Strip(byKey["t0"].Text)
-	if !strings.Contains(collapsed, "▸ frida spawn hook") || !strings.Contains(collapsed, "· 4.2s ✓") {
-		t.Fatalf("collapsed tier = %q, want `▸ frida spawn hook … · 4.2s ✓`", collapsed)
+	if !strings.HasPrefix(collapsed, " ▸ frida spawn hook") || !strings.HasSuffix(collapsed, "4.2s ✓") || ansi.StringWidth(collapsed) != 98 {
+		t.Fatalf("collapsed tier = %q (w=%d), want ` ▸ frida spawn hook … 4.2s ✓` right-aligned at 98", collapsed, ansi.StringWidth(collapsed))
 	}
 
-	// Active: spinner, name, ticking elapsed.
+	// Active: spinner, name, right-aligned ticking elapsed.
 	active := ansi.Strip(byKey["t1"].Text)
-	if !strings.Contains(active, spinFrame(1)+" run") || !strings.Contains(active, " … ") {
-		t.Fatalf("active tier = %q, want the spinner, the name and the ellipsis", active)
-	}
-	if !strings.Contains(active, "7.0s") {
-		t.Fatalf("active tier = %q, want the ticking elapsed time", active)
+	if !strings.HasPrefix(active, " "+spinFrame(1)+" run") || !strings.HasSuffix(active, "7.0s") || ansi.StringWidth(active) != 98 {
+		t.Fatalf("active tier = %q (w=%d), want spinner + verb on left and 7.0s right-aligned at 98", active, ansi.StringWidth(active))
 	}
 
 	// Orphan result: no call to merge into, so it says so.
@@ -728,8 +727,8 @@ func TestCardTotalsViaApply(t *testing.T) {
 	}
 }
 
-// A running tool row is verb, one space, the argument cut with a single …, then
-// the clock: no padding gap, no second ellipsis after the cut.
+// A running tool row is verb, two spaces, the argument cut with a single …,
+// then the right-aligned clock with no second ellipsis after the cut.
 func TestToolRowSpacing(t *testing.T) {
 	st := NewEventState()
 	applyEvents(t, st, 1,
@@ -743,9 +742,9 @@ func TestToolRowSpacing(t *testing.T) {
 		if l.Lane != LaneTool {
 			continue
 		}
-		row := strings.TrimRight(ansi.Strip(l.Text), " ")
-		if strings.Contains(strings.TrimLeft(row, " "), "  ") || strings.Count(row, "…") != 1 || !regexp.MustCompile(`… \d+(\.\d)?s$`).MatchString(row) {
-			t.Fatalf("tool row not on one grammar: %q", row)
+		row := ansi.Strip(l.Text)
+		if ansi.StringWidth(row) != 98 || strings.Count(row, "…") != 1 || !regexp.MustCompile(`…  +\d+(\.\d)?s$`).MatchString(row) {
+			t.Fatalf("tool row not on right-aligned grammar: %q", row)
 		}
 		return
 	}
@@ -787,5 +786,305 @@ func TestActivityRowSingleFormat(t *testing.T) {
 	}
 	if got := ansi.Strip(thinkingStatus(snap, newTheme(true), now)); !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s`).MatchString(got) {
 		t.Fatalf("status line = %q", got)
+	}
+}
+
+func TestHeaderLeftRightBalanceAndBudgetBarThresholds(t *testing.T) {
+	th := newTheme(true)
+	snap := Snapshot{
+		Target: "https://api.example.com",
+		Model:  "deepseek/deepseek-chat",
+		Status: events.StatusLive,
+		CapUSD: 10,
+		Turns:  12,
+		Agents: []AgentState{{Name: "lead", Kind: KindLead, InputTokens: 5000, OutputTokens: 1000}},
+	}
+	hdr := renderHeader(snap, th, renderOpts{
+		Width: 160, BudgetShown: 2.0, MaxTurns: 50, Auto: true, CoverageProfile: "web-default", StopWhenDone: true,
+	})
+	if len(hdr) != 1 {
+		t.Fatalf("header rows = %d, want 1", len(hdr))
+	}
+	plain := ansi.Strip(hdr[0])
+	if got := ansi.StringWidth(plain); got != 160 {
+		t.Fatalf("wide header width = %d, want 160 (right-aligned): %q", got, plain)
+	}
+	if !strings.HasPrefix(plain, "● live · https://api.example.com") {
+		t.Fatalf("left identity group wrong: %q", plain)
+	}
+	if !strings.HasSuffix(plain, "6.0k tok") {
+		t.Fatalf("right telemetry group not right-aligned: %q", plain)
+	}
+	if !strings.Contains(plain, "full auto") || !strings.Contains(plain, "cov:web-default") || !strings.Contains(plain, "stops when done") {
+		t.Fatalf("header missing left badges: %q", plain)
+	}
+
+	// At 140 cols with every optional badge on, tier 3 drops whole so turns stay right-aligned.
+	midHdr := ansi.Strip(renderHeader(snap, th, renderOpts{
+		Width: 140, BudgetShown: 2.0, MaxTurns: 50, Auto: true, CoverageProfile: "web-default", StopWhenDone: true,
+	})[0])
+	if ansi.StringWidth(midHdr) != 140 || !strings.HasSuffix(midHdr, "12/50 turns") || strings.Contains(midHdr, "cov:") {
+		t.Fatalf("tier-3 drop header = %q", midHdr)
+	}
+
+	// Narrow header with a long target still keeps status and cost visible.
+	longSnap := snap
+	longSnap.Target = "https://" + strings.Repeat("sub.", 15) + "example.com"
+	narrow := ansi.Strip(renderHeader(longSnap, th, renderOpts{Width: 64, BudgetShown: 2.0})[0])
+	if !strings.Contains(narrow, "● live") || !strings.Contains(narrow, "$2.00 / $10.00") {
+		t.Fatalf("narrow header lost status or cost: %q", narrow)
+	}
+
+	// Budget bar spend pressure colors: <70% body, 70%-90% warn, >90% err.
+	lowBar := renderBudgetBar(th, 5.0, 10.0)
+	midBar := renderBudgetBar(th, 7.5, 10.0)
+	highBar := renderBudgetBar(th, 9.5, 10.0)
+	warnPrefix := strings.Split(th.styleWarn.Render("━"), "━")[0]
+	errPrefix := strings.Split(th.styleErr.Render("━"), "━")[0]
+	if strings.Contains(lowBar, warnPrefix) || strings.Contains(lowBar, errPrefix) {
+		t.Fatalf("<70%% bar must use calm body fill, got %q", lowBar)
+	}
+	if !strings.Contains(midBar, warnPrefix) {
+		t.Fatalf("70%%-90%% bar must use warn color, got %q", midBar)
+	}
+	if !strings.Contains(highBar, errPrefix) {
+		t.Fatalf(">90%% bar must use err color, got %q", highBar)
+	}
+	if bg := backgroundSGR(hdr[0] + lowBar + midBar + highBar); len(bg) != 0 {
+		t.Fatalf("header/budget bar emitted background SGR: %v", bg)
+	}
+}
+
+func TestRailWidthForAndSelectedPreservesStatusColors(t *testing.T) {
+	if railWidthFor(100) != 34 || railWidthFor(125) != 34 {
+		t.Fatalf("railWidthFor(<126) = %d/%d, want 34", railWidthFor(100), railWidthFor(125))
+	}
+	if railWidthFor(126) != 40 || railWidthFor(160) != 40 {
+		t.Fatalf("railWidthFor(>=126) = %d/%d, want 40", railWidthFor(126), railWidthFor(160))
+	}
+
+	th := newTheme(true)
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Agents: []AgentState{
+			{Name: "lead", Kind: KindLead, State: AgentWorking},
+			{Name: "recon", Kind: KindWorker, ParentID: "lead", State: AgentDone},
+			{Name: "exploit", Kind: KindWorker, ParentID: "lead", State: AgentFailed},
+		},
+	}
+	lines := railLines(snap, th, renderOpts{RailWidth: 34, RailSel: 1})
+	if len(lines) < 4 {
+		t.Fatalf("rail lines = %d, want AGENTS + 3 agents", len(lines))
+	}
+	if ansi.Strip(lines[0].text) != "AGENTS" || lines[0].agent != -1 || lines[0].disc != -1 {
+		t.Fatalf("first rail row = %+v, want inert AGENTS header", lines[0])
+	}
+	selRow := lines[2].text
+	if !strings.HasPrefix(ansi.Strip(selRow), "› ") {
+		t.Fatalf("selected rail row missing › marker: %q", ansi.Strip(selRow))
+	}
+	if !strings.Contains(selRow, th.styleOK.Render("✓")) {
+		t.Fatalf("selected rail row stripped ✓ green color: %q", selRow)
+	}
+	if !strings.Contains(selRow, th.dim.Render("  ├ ")) {
+		t.Fatalf("selected rail row stripped dim tree guide: %q", selRow)
+	}
+	if !strings.Contains(lines[3].text, th.styleErr.Render("✗")) {
+		t.Fatalf("failed agent row missing red ✗: %q", lines[3].text)
+	}
+	for _, l := range lines {
+		if w := ansi.StringWidth(l.text); w > 34 {
+			t.Fatalf("rail line exceeds 34 cols (%d): %q", w, ansi.Strip(l.text))
+		}
+		if bg := backgroundSGR(l.text); len(bg) != 0 {
+			t.Fatalf("rail line emitted background SGR %v: %q", bg, l.text)
+		}
+	}
+}
+
+func TestTranscriptRedesignFeatures(t *testing.T) {
+	th := newTheme(true)
+
+	// 1. Agent headers include kind glyph in both comfortable and compact modes.
+	snapHeaders := Snapshot{
+		Status: events.StatusLive,
+		Agents: []AgentState{
+			{Name: "lead", Kind: KindLead, Label: "orchestrator"},
+			{Name: "reviewer", Kind: KindReviewer, Label: "reviewer"},
+			{Name: "recon", Kind: KindWorker, Label: "recon"},
+		},
+		Timeline: []TimelineItem{
+			{Kind: ItemMessage, Key: "m0", Agent: "lead", Text: "plan"},
+			{Kind: ItemMessage, Key: "m1", Agent: "reviewer", Text: "looks solid"},
+			{Kind: ItemMessage, Key: "m2", Agent: "recon", Text: "found endpoints"},
+		},
+	}
+	leadOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80})
+	if !strings.Contains(leadOut, "◉ lead · orchestrator") {
+		t.Fatalf("lead header missing glyph:\n%s", leadOut)
+	}
+	leadCompact, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, Compact: true})
+	if !strings.Contains(leadCompact, "◉ lead") || strings.Contains(leadCompact, "orchestrator") {
+		t.Fatalf("compact lead header wrong:\n%s", leadCompact)
+	}
+	revOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, ViewAgent: "reviewer"})
+	if !strings.Contains(revOut, "⚖ reviewer · reviewer") {
+		t.Fatalf("reviewer header missing glyph:\n%s", revOut)
+	}
+	workerOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, ViewAgent: "recon"})
+	if !strings.Contains(workerOut, "◷ recon · worker") {
+		t.Fatalf("worker header missing glyph:\n%s", workerOut)
+	}
+
+	// 2. Reasoning traces carry `┊ ` border prefix and wrap cleanly within contentW.
+	thoughtSnap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemThought, Key: "th0", Agent: "lead", Text: "first reasoning line that wraps across multiple rows on a narrow screen"},
+			{Kind: ItemMessage, Key: "m0", Agent: "lead", Text: "final prose"},
+		},
+	}
+	thoughtDump, thoughtLines := renderStr(t, thoughtSnap, renderOpts{Width: 34})
+	if !strings.Contains(thoughtDump, "┊ first reasoning") {
+		t.Fatalf("thought missing dotted guide:\n%s", thoughtDump)
+	}
+	for _, l := range thoughtLines {
+		if w := ansi.StringWidth(l.Text); w > 32 {
+			t.Fatalf("thought/chat line exceeded contentW 32 (%d): %q", w, ansi.Strip(l.Text))
+		}
+		if bg := backgroundSGR(l.Text); len(bg) != 0 {
+			t.Fatalf("thought line emitted background SGR %v", bg)
+		}
+	}
+
+	// 3. Operator echoes right-align delivery badge when wide, fall back cleanly when narrow,
+	// and align body underneath `you`.
+	echoWide := plainText(echoBlock(th, TimelineItem{Key: "e1", Agent: "recon", Text: "check /admin\nsecond line", Delivered: true}, 60))
+	echoLines := strings.Split(echoWide, "\n")
+	if len(echoLines) != 3 {
+		t.Fatalf("echo lines = %d, want 3:\n%s", len(echoLines), echoWide)
+	}
+	if !strings.HasPrefix(echoLines[0], "❯ you → recon") || !strings.HasSuffix(echoLines[0], "● delivered") || ansi.StringWidth(echoLines[0]) != 60 {
+		t.Fatalf("wide echo header = %q (w=%d)", echoLines[0], ansi.StringWidth(echoLines[0]))
+	}
+	if echoLines[1] != "  check /admin" || echoLines[2] != "  second line" {
+		t.Fatalf("echo body alignment wrong: %q / %q", echoLines[1], echoLines[2])
+	}
+	echoNarrow := plainText(echoBlock(th, TimelineItem{Key: "e2", Agent: "recon", Text: "hi", Delivered: false}, 22))
+	if !strings.Contains(echoNarrow, "❯ you → rec…  ○ queued") {
+		t.Fatalf("narrow echo fallback = %q", echoNarrow)
+	}
+
+	// 4. Tool rows: tight fallback uses ` · `, compact active uses `…` without elapsed,
+	// expanded group connects members with `│` and `╰` (and `   ` for expanded last member details).
+	now := time.Now()
+	groupSnap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "exec_command", CallID: "c0"},
+			{Kind: ItemTool, Key: "t1", Agent: "lead", Tool: "exec_command", CallID: "c1"},
+			{Kind: ItemTool, Key: "t2", Agent: "lead", Tool: "exec_command", CallID: "c2"},
+			{Kind: ItemTool, Key: "t3", Agent: "lead", Tool: "exec_command", CallID: "c3"},
+		},
+		Complete: []CompletedCall{
+			{ToolCall: ToolCall{CallID: "c0", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "id"}}, OK: true, Duration: time.Second},
+			{ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "whoami"}}, OK: true, Duration: 2 * time.Second},
+			{ToolCall: ToolCall{CallID: "c2", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "uname -a"}}, OK: true, Duration: 4200 * time.Millisecond, Summary: "Linux host"},
+		},
+		InFlight: []ToolCall{
+			{CallID: "c3", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "nmap -sV 10.0.0.1"}, StartedAt: now.Add(-7 * time.Second)},
+		},
+	}
+	collapsedGrp, _ := renderStr(t, groupSnap, renderOpts{Width: 70, Now: now})
+	if !strings.Contains(collapsedGrp, "▸ run ×3") || !strings.Contains(collapsedGrp, "last ✓ 4.2s ⌄") {
+		t.Fatalf("collapsed group header wrong:\n%s", collapsedGrp)
+	}
+	compactActive, _ := renderStr(t, groupSnap, renderOpts{Width: 70, Now: now, Compact: true})
+	if strings.Contains(compactActive, "7.0s") || !strings.Contains(compactActive, "…") {
+		t.Fatalf("compact active tool leaked elapsed or lost ellipsis:\n%s", compactActive)
+	}
+	expandedGrp, grpLines := renderStr(t, groupSnap, renderOpts{
+		Width: 70, Now: now, Expanded: map[string]bool{"g:t0": true, "t2": true},
+	})
+	for _, want := range []string{
+		"▾ run ×3", "last ✓ 4.2s ⌃",
+		"│  ▸ run  id",
+		"│  ▸ run  whoami",
+		"╰  ▾ run (exec_command) · lead",
+		"   │ command → $ uname -a",
+		"   ╰ raw ⌄",
+	} {
+		if !strings.Contains(expandedGrp, want) {
+			t.Fatalf("expanded group tree missing %q:\n%s", want, expandedGrp)
+		}
+	}
+	for _, l := range grpLines {
+		if bg := backgroundSGR(l.Text); len(bg) != 0 {
+			t.Fatalf("group line emitted background SGR %v: %q", bg, l.Text)
+		}
+	}
+
+	tightExpanded := plainText(toolLines(th, groupSnap.Timeline[2], KindLead, map[string]CompletedCall{"c2": groupSnap.Complete[2]}, nil, renderOpts{Expanded: map[string]bool{"t2": true}}, "", true, 24))
+	if !strings.Contains(tightExpanded, " · ✓ 4.2s") {
+		t.Fatalf("tight expanded tool row did not use ` · ` fallback:\n%s", tightExpanded)
+	}
+
+	// 5. Finding cards: 2-line clickable comfortable card, 1-line compact card, flash foreground-only.
+	fItem := TimelineItem{
+		Kind: ItemFinding, Key: "f0", FindingID: "vuln-0001",
+		Agent: "exploit", Severity: "high", Text: "Verificação client-side-only do segredo",
+	}
+	card := findingCard(th, fItem, KindWorker, 70, false, false)
+	if len(card) != 2 {
+		t.Fatalf("comfortable findingCard lines = %d, want 2", len(card))
+	}
+	for i, l := range card {
+		if l.Key != findingKeyPrefix+"vuln-0001" {
+			t.Fatalf("finding card line %d key = %q, want finding:vuln-0001", i, l.Key)
+		}
+		if bg := backgroundSGR(l.Text); len(bg) != 0 {
+			t.Fatalf("finding card line %d emitted background SGR %v", i, bg)
+		}
+	}
+	if got := ansi.Strip(card[0].Text); !strings.HasPrefix(got, "▌ ▲ HIGH · exploit") || !strings.HasSuffix(got, "↗ open") || ansi.StringWidth(got) != 70 {
+		t.Fatalf("finding card line 1 = %q", got)
+	}
+	if got := ansi.Strip(card[1].Text); got != "▌ Verificação client-side-only do segredo" {
+		t.Fatalf("finding card line 2 = %q", got)
+	}
+
+	// Narrow card omits `↗ open` when room does not permit, and wraps long title with keys on all lines.
+	narrowCard := findingCard(th, fItem, KindWorker, 24, false, false)
+	if strings.Contains(ansi.Strip(narrowCard[0].Text), "↗ open") {
+		t.Fatalf("tight finding card kept `↗ open`:\n%s", plainText(narrowCard))
+	}
+	if len(narrowCard) < 3 {
+		t.Fatalf("narrow long-title card should wrap title:\n%s", plainText(narrowCard))
+	}
+	for i, l := range narrowCard {
+		if l.Key != findingKeyPrefix+"vuln-0001" {
+			t.Fatalf("wrapped finding line %d lost click key", i)
+		}
+	}
+
+	// Flash wears severity color on both lines, still zero background/reverse SGR.
+	flashed := findingCard(th, fItem, KindWorker, 70, true, false)
+	sevPrefix := strings.Split(severityStyle(th, "high").Render("▌"), "▌")[0]
+	for i, l := range flashed {
+		if !strings.Contains(l.Text, sevPrefix) {
+			t.Fatalf("flashed line %d missing severity foreground %q: %q", i, sevPrefix, l.Text)
+		}
+		if bg := backgroundSGR(l.Text); len(bg) != 0 {
+			t.Fatalf("flashed finding line %d emitted background SGR %v", i, bg)
+		}
+	}
+
+	// Compact card: single line `▌ ▲ HIGH · Title  agent` with click key.
+	compactCard := findingCard(th, fItem, KindWorker, 70, false, true)
+	if len(compactCard) != 1 || compactCard[0].Key != findingKeyPrefix+"vuln-0001" {
+		t.Fatalf("compact card = %+v", compactCard)
+	}
+	if got := ansi.Strip(compactCard[0].Text); got != "▌ ▲ HIGH · Verificação client-side-only do segredo  exploit" {
+		t.Fatalf("compact card text = %q", got)
 	}
 }

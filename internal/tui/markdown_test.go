@@ -93,3 +93,19 @@ func TestMdCacheStableAndBounded(t *testing.T) {
 		t.Fatal("uncached partial entered the cache")
 	}
 }
+
+func TestMdForegroundOnlyNoBackground(t *testing.T) {
+	sample := "# Heading 1\n\n## Heading 2\n\nInline `select * from users` and [login](https://example.com/login).\n\n```sql\nSELECT 1;\n```\n\n> quoted note"
+	for _, dark := range []bool{true, false} {
+		lines := mdBody(sample, 60, dark, false)
+		joined := strings.Join(lines, "\n")
+		if bg := backgroundSGR(joined); len(bg) != 0 {
+			t.Fatalf("dark=%v emitted background SGR %v:\n%s", dark, bg, joined)
+		}
+		for _, bad := range []string{";48;", "\x1b[48;", "\x1b[7m", "\x1b[38;5;30m", "\x1b[38;5;36m", "\x1b[38;5;203m"} {
+			if strings.Contains(joined, bad) {
+				t.Fatalf("dark=%v leaked disallowed style %q:\n%q", dark, bad, joined)
+			}
+		}
+	}
+}

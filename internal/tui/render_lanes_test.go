@@ -61,10 +61,10 @@ func TestLaneModelFromEvents(t *testing.T) {
 		}
 	}
 
-	// One assistant lane for the messages, the tools, the finding and the
-	// operator echo — and no system lane at all: the control notice is machinery
-	// and is evicted from the chat into the ticker/drawer feed.
-	if lanes[LaneAssistant] == 0 || lanes[LaneTool] < 1 || lanes[LaneFinding] != 1 ||
+	// One assistant lane for the messages, the tools, the 2-line finding card
+	// and the operator echo — and no system lane at all: the control notice is
+	// machinery and is evicted from the chat into the ticker/drawer feed.
+	if lanes[LaneAssistant] == 0 || lanes[LaneTool] < 1 || lanes[LaneFinding] != 2 ||
 		lanes[LaneOperator] == 0 {
 		t.Fatalf("lanes = %v, want assistant/tool/finding/operator rows", lanes)
 	}

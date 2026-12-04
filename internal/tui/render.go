@@ -25,15 +25,15 @@ import (
 // Visual grammar, one row each (docs/TRANSCRIPT.md):
 //   header    `● live ▏model ▏$0.21 / $10.00 ▏29/150 turns ▏run`, then a budget
 //             bar row while a cap is known.
-//   assistant `lead · orchestrator` in the agent color, wrapped body, blank gap.
-//             The ▎ rail is NOT part of the text: the viewport gutter draws it
-//             from the row's lane metadata.
-//   operator  `you` header + body on an accent rail, so a directive never reads
-//             as agent speech.
-//   tool      `▸ frida_spawn_hook · 4.2s ✓` collapsed, `◐ … 7s` active, or the
-//             expanded KV/result block on demand. No rail.
-//   finding   `▌ ▲ CRITICAL · title`: colored border cell + badge text, never a
-//             filled card.
+//   assistant `◉ lead · orchestrator` in the agent color, wrapped body, blank
+//             gap. Thoughts carry a `┊ ` guide. The ▎ rail is NOT part of the
+//             text: the viewport gutter draws it from the row's lane metadata.
+//   operator  `❯ you` header (right-aligned delivery dot) + aligned body on an
+//             accent rail, so a directive never reads as agent speech.
+//   tool      `▸ run  nmap -sV 10.0.0.1        4.2s ✓` collapsed, `⠋ … 7.0s`
+//             active, or a tree-connected `▾` KV/result block on demand. No rail.
+//   finding   2-line `▌ ▲ CRITICAL` / `▌ title` card (1-line compact): colored
+//             border cell + badge text, never a filled card.
 //   rail      agent rows + per-agent cost + tool + footer counters, 40 cols.
 //
 // Control notices, engine noise and lifecycle lines are NOT transcript rows at
@@ -180,6 +180,9 @@ type renderOpts struct {
 	// grouped tool run reduced to its glyph.
 	Compact bool
 
+	// RailWidth overrides railWidth when positive (responsive 34 vs 40 cols).
+	RailWidth int
+
 	// RailSel is the selected rail row (-1 = none). The rail has no focus stop:
 	// a selection comes from a click or a wheel and expands inline.
 	RailSel int
@@ -204,6 +207,21 @@ type renderOpts struct {
 	// memo, when set, reuses the lines of blocks that have not changed since
 	// the last render (see blockMemo). nil renders every block.
 	memo *blockMemo
+}
+
+func (o renderOpts) railW() int {
+	if o.RailWidth > 0 {
+		return o.RailWidth
+	}
+	return railWidth
+}
+
+// railWidthFor returns the responsive rail width for the terminal width.
+func railWidthFor(screenW int) int {
+	if screenW < 126 {
+		return 34
+	}
+	return railWidth
 }
 
 // revealText cuts s to n runes; n<=0 means "fully revealed".
@@ -603,13 +621,29 @@ func blockLines(b chatBlock, snap Snapshot, th theme, opt renderOpts, done map[s
 		label = a.Label
 	}
 	label = familyWord(b.kind, label, b.agent)
-	head := agentStyle(th, b.kind).Bold(true).Render(displayName(b.agent))
+	head := agentStyle(th, b.kind).Render(kindGlyph(b.kind)+" ") +
+		agentStyle(th, b.kind).Bold(true).Render(displayName(b.agent))
 	if !opt.Compact {
 		// Density, spec section 6: compact drops the role word from the header.
 		head += th.dim.Render(" · " + label)
 	}
-	out := []Line{{Text: head, Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn}}
+	out := []Line{{Text: ansi.Truncate(head, contentW, "…"), Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn}}
 	return append(out, b.itemLines(snap, th, opt, done, open, spin, contentW, turn)...)
+}
+
+// thoughtLines renders a reasoning trace prefixed with a subtle dotted guide so
+// thoughts stay visually distinct from spoken assistant prose.
+func thoughtLines(th theme, text, agent string, kind AgentKind, contentW int) []Line {
+	wrapped := wrapBody(text, max(contentW-2, 8))
+	if len(wrapped) == 0 {
+		return nil
+	}
+	prefix := th.border.Render("┊ ")
+	out := make([]Line, len(wrapped))
+	for i, l := range wrapped {
+		out[i] = Line{Text: prefix + th.dimItalic.Render(l), Lane: LaneAssistant, Agent: agent, Kind: kind}
+	}
+	return out
 }
 
 // itemLines renders a block's items (message body, tool rows, finding card).
@@ -629,11 +663,9 @@ func (b chatBlock) itemLines(snap Snapshot, th theme, opt renderOpts, done map[s
 			}
 
 		case ItemThought:
-			// Reasoning trace: same block anatomy as a message, dim-italic body.
+			// Reasoning trace: indented dim-italic body with a dotted guide.
 			// No reveal — thoughts arrive whole and are not the conversation.
-			for _, l := range wrapBody(it.Text, contentW) {
-				out = append(out, Line{Text: th.dimItalic.Render(l), Lane: LaneAssistant, Agent: b.agent, Kind: b.kind})
-			}
+			out = append(out, thoughtLines(th, it.Text, b.agent, b.kind, contentW)...)
 
 		case ItemTool:
 			// N>=3 consecutive settled calls of one tool are one row; a shorter
@@ -649,15 +681,13 @@ func (b chatBlock) itemLines(snap Snapshot, th theme, opt renderOpts, done map[s
 			// A row with no key can never be "the flashing one": two empty
 			// strings must not read as a match.
 			flash := it.Key != "" && opt.Flash == it.Key
-			out = append(out, findingCard(th, it, b.kind, contentW, flash)...)
+			out = append(out, findingCard(th, it, b.kind, contentW, flash, opt.Compact)...)
 		}
 	}
 
 	// The live tail: the streamed partial, styled as the final item will be.
 	// Reasoning comes first, as it does in the model's own order.
-	for _, l := range wrapBody(b.thought, contentW) {
-		out = append(out, Line{Text: th.dimItalic.Render(l), Lane: LaneAssistant, Agent: b.agent, Kind: b.kind})
-	}
+	out = append(out, thoughtLines(th, b.thought, b.agent, b.kind, contentW)...)
 	for _, l := range mdBody(b.message, contentW, th.dark, false) {
 		out = append(out, Line{Text: l, Lane: LaneAssistant, Agent: b.agent, Kind: b.kind, Turn: turn})
 	}
@@ -708,10 +738,30 @@ func groupableCall(it TimelineItem, done map[string]CompletedCall) (CompletedCal
 	return c, ok
 }
 
-// groupLines is one collapsed sequence: `▸ tool ×N · last ✓ 4.2s · ⌄`, and on
-// expand the per-call list, each member keeping its own key so it expands into
-// the slice-1 detail block independently. The group id is derived from the first
-// member's timeline key, which never changes as the run grows.
+// alignRow places left on the left and right flush-right across width using
+// ansi.StringWidth padding. When fewer than two cells separate them, it joins
+// with tightSep (truncating left when room permits so right stays visible) and
+// clamps the result to width.
+func alignRow(left, right string, width int, tightSep string) string {
+	if right == "" {
+		return ansi.Truncate(left, width, "…")
+	}
+	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
+	if lw+2+rw <= width {
+		return left + strings.Repeat(" ", width-lw-rw) + right
+	}
+	sepW := ansi.StringWidth(tightSep)
+	if maxLeft := width - sepW - rw; maxLeft >= 6 {
+		return ansi.Truncate(left, maxLeft, "…") + tightSep + right
+	}
+	return ansi.Truncate(left+tightSep+right, width, "…")
+}
+
+// groupLines is one collapsed sequence: `▸ tool ×N           last ✓ 4.2s ⌄`, and
+// on expand the tree-connected per-call list, each member keeping its own key
+// so it expands into the slice-1 detail block independently. The group id is
+// derived from the first member's timeline key, which never changes as the run
+// grows.
 func groupLines(th theme, members []TimelineItem, done map[string]CompletedCall, kind AgentKind, opt renderOpts, contentW int) []Line {
 	group := "g:" + members[0].Key
 	tool := members[0].Tool
@@ -729,33 +779,46 @@ func groupLines(th theme, members []TimelineItem, done map[string]CompletedCall,
 	default:
 		last := members[len(members)-1]
 		c, _ := done[last.CallID]
-		chevron := "⌄"
+		tri, chevron := "▸", "⌄"
 		if expanded {
-			chevron = "⌃"
+			tri, chevron = "▾", "⌃"
 		}
 		verb, _ := toolPhrase(tool, nil)
-		text = " " + th.dim.Render("▸") + " " + th.body.Render(verb) +
+		left := " " + th.dim.Render(tri) + " " + th.body.Render(verb) +
 			th.dim.Render(fmt.Sprintf(" ×%d", len(members)))
+		right := th.dim.Render("last ") + verdictGlyph(th, c.OK)
 		if d := formatDuration(c.Duration); d != "" {
-			text += th.dim.Render(" · last ") + verdictGlyph(th, c.OK) + th.dim.Render(" "+d)
-		} else {
-			text += th.dim.Render(" · last ") + verdictGlyph(th, c.OK)
+			right += th.dim.Render(" " + d)
 		}
-		text += th.dim.Render(" · " + chevron)
+		right += th.dim.Render(" " + chevron)
+		text = alignRow(left, right, contentW, th.dim.Render(" · "))
 	}
 
 	out := []Line{{
-		Text: ansi.Truncate(text, contentW, "…"), Key: group, Lane: LaneTool,
+		Text: text, Key: group, Lane: LaneTool,
 		Tool: tool, Group: group, Agent: members[0].Agent, Kind: kind,
 		Expanded: expanded,
 	}}
 	if !expanded {
 		return out
 	}
-	for _, m := range members {
-		rows := toolLines(th, m, kind, done, nil, opt, "", true, max(contentW-2, 10))
-		for _, r := range rows {
-			r.Text = "  " + r.Text
+	pipe := th.border.Render(" │ ")
+	end := th.border.Render(" ╰ ")
+	blank := "   "
+	memberW := max(contentW-3, 10)
+	for j, m := range members {
+		isLast := j == len(members)-1
+		rows := toolLines(th, m, kind, done, nil, opt, "", true, memberW)
+		for k, r := range rows {
+			prefix := pipe
+			if isLast {
+				if k == 0 {
+					prefix = end
+				} else {
+					prefix = blank
+				}
+			}
+			r.Text = ansi.Truncate(prefix+r.Text, contentW, "…")
 			r.Group = group
 			out = append(out, r)
 		}
@@ -774,37 +837,38 @@ func agentKindOf(snap Snapshot, name string) AgentKind {
 	return kind
 }
 
-// echoBlock is the operator's own instruction: an accent `you` header and body
-// on the accent rail, offset one cell so it never reads like agent speech. The
-// header carries the delivery dot: ○ queued, ● drained into a model call.
+// echoBlock is the operator's own instruction: an accent `❯ you` header (with
+// the delivery badge right-aligned) and an aligned body on the accent rail, so
+// it never reads like agent speech.
 func echoBlock(th theme, it TimelineItem, contentW int) []Line {
-	head := " " + th.styleLead.Bold(true).Render("you")
+	left := th.styleLead.Render("❯ ") + th.styleLead.Bold(true).Render("you")
 	if it.Agent != "" {
 		// The target is part of the line: in the global transcript an aimed
 		// instruction names its agent, and in that agent's chat the line is
 		// part of the stream the instruction was aimed at.
-		head += th.dim.Render(" → ") + th.styleLead.Bold(true).Render(displayName(it.Agent))
+		left += th.dim.Render(" → ") + th.styleLead.Bold(true).Render(displayName(it.Agent))
 	}
+	var right string
 	if it.Delivered {
-		head += "  " + th.styleLead.Render("● delivered")
+		right = th.styleLead.Render("● delivered")
 	} else {
-		head += "  " + th.dim.Render("○ queued")
+		right = th.dim.Render("○ queued")
 	}
 	out := []Line{{
-		Text: head,
+		Text: alignRow(left, right, contentW, "  "),
 		Lane: LaneOperator, Kind: KindLead, Agent: it.Agent, Turn: it.Key,
 	}}
-	for _, l := range wrapBody(it.Text, contentW-1) {
-		out = append(out, Line{Text: " " + l, Lane: LaneOperator, Kind: KindLead, Agent: it.Agent, Turn: it.Key})
+	for _, l := range wrapBody(it.Text, max(contentW-2, 8)) {
+		out = append(out, Line{Text: "  " + l, Lane: LaneOperator, Kind: KindLead, Agent: it.Agent, Turn: it.Key})
 	}
 	return out
 }
 
 // toolLines renders one tool row in one of the three spec tiers: collapsed
-// `▸ run  nmap -sV host · 4.2s ✓`, active `◐ GET  https://… … 7s`, or the
-// expanded KV/result block. A row reads as an action — a verb and the one
-// argument it acted on (toolphrase.go) — never as the raw API name, which the
-// expanded header keeps for debugging.
+// `▸ run  nmap -sV host      4.2s ✓`, active `⠋ GET  https://…      7.0s`, or
+// the tree-connected expanded KV/result block. A row reads as an action — a verb
+// and the one argument it acted on (toolphrase.go) — never as the raw API name,
+// which the expanded header keeps for debugging.
 func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]CompletedCall, open map[string]ToolCall, opt renderOpts, spin string, settledRun bool, contentW int) []Line {
 	var (
 		args     map[string]any
@@ -843,7 +907,7 @@ func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]Comple
 		return []Line{row}
 	}
 	if active && stalled {
-		text := " " + th.dim.Render("▸") + " " + toolTitle(th, name, args, contentW-16) + th.dim.Render(" · no result")
+		text := " " + th.dim.Render("▸") + " " + toolTitle(th, name, args, max(contentW-16, 1)) + th.dim.Render(" · no result")
 		row.Text = ansi.Truncate(text, contentW, "…")
 		row.Key = it.Key
 		return []Line{row}
@@ -856,50 +920,47 @@ func toolLines(th theme, it TimelineItem, kind AgentKind, done map[string]Comple
 	var text string
 	switch {
 	case active:
-		// Spinner + name + a ticking ellipsis. Nothing else: an in-flight call
-		// has no result to summarize and its args are one click away. Compact
-		// hides the elapsed clock, not the fact that the call is running.
-		text = " " + agentStyle(th, kind).Render(spin) + " " + toolTitle(th, name, args, contentW-12)
+		// Spinner + action on the left, ticking elapsed right-aligned in dim.
+		// Compact omits elapsed and keeps a right-aligned ellipsis.
 		elapsed := ""
 		if haveCall && !call.StartedAt.IsZero() {
 			elapsed = formatDuration(opt.Now.Sub(call.StartedAt))
 		}
-		switch {
-		case opt.Compact:
-			text += th.dim.Render(" …")
-		case elapsed != "":
-			if strings.HasSuffix(ansi.Strip(text), "…") {
-				text += th.dim.Render(" " + elapsed) // the cut object is the ellipsis
-			} else {
-				text += th.dim.Render(" … " + elapsed)
-			}
-		default:
-			text += th.dim.Render(" …")
+		right := th.dim.Render("…")
+		if !opt.Compact && elapsed != "" {
+			right = th.dim.Render(elapsed)
 		}
+		prefix := " " + agentStyle(th, kind).Render(spin) + " "
+		room := max(contentW-ansi.StringWidth(prefix)-ansi.StringWidth(right)-2, 1)
+		left := prefix + toolTitle(th, name, args, room)
+		text = alignRow(left, right, contentW, th.dim.Render(" · "))
 
 	case expanded:
-		// The expanded header names the owner and the verdict: the body below
+		// The expanded header names the owner and the verdict: the tree below
 		// carries the arguments, so the row itself stops being an action.
 		verb, _ := toolPhrase(name, args)
-		parts := []string{th.body.Bold(true).Render(verb) + th.dim.Render(" ("+name+")")}
+		left := " " + th.dim.Render("▾") + " " + th.body.Bold(true).Render(verb) + th.dim.Render(" ("+name+")")
 		if it.Agent != "" {
-			parts = append(parts, th.dim.Render(displayName(it.Agent)))
+			left += th.dim.Render(" · " + displayName(it.Agent))
 		}
-		verdict := verdictGlyph(th, ok)
+		right := verdictGlyph(th, ok)
 		if d := formatDuration(duration); d != "" && !opt.Compact {
-			verdict += " " + th.dim.Render(d)
+			right += " " + th.dim.Render(d)
 		}
-		text = " " + strings.Join(append(parts, verdict), th.dim.Render(" · "))
+		text = alignRow(left, right, contentW, th.dim.Render(" · "))
 
 	default:
-		text = " " + th.dim.Render("▸") + " " + toolTitle(th, name, args, contentW-14)
+		right := verdictGlyph(th, ok)
 		if d := formatDuration(duration); d != "" && !opt.Compact {
-			text += th.dim.Render(" · " + d)
+			right = th.dim.Render(d) + " " + right
 		}
-		text += " " + verdictGlyph(th, ok)
+		prefix := " " + th.dim.Render("▸") + " "
+		room := max(contentW-ansi.StringWidth(prefix)-ansi.StringWidth(right)-2, 1)
+		left := prefix + toolTitle(th, name, args, room)
+		text = alignRow(left, right, contentW, th.dim.Render(" · "))
 	}
 
-	row.Text = ansi.Truncate(text, contentW, "…")
+	row.Text = text
 	out := []Line{row}
 	if expanded {
 		out = append(out, expandLines(th, it.Key, args, summary, opt, contentW)...)
@@ -915,26 +976,29 @@ func verdictGlyph(th theme, ok bool) string {
 	return th.styleErr.Render("✗")
 }
 
-// expandLines is the expanded tool block: KV argument rows, the result panel,
-// then a nested `raw` fold for the full JSON. Argument maps and arrays live only
-// in that fold — the KV rows are scalars, so nothing dumps JSON inline.
+// expandLines is the tree-connected expanded tool block: KV argument rows, the
+// result panel, then a nested `raw` fold for the full JSON. Argument maps and
+// arrays live only in that fold — the KV rows are scalars, so nothing dumps
+// JSON inline.
 func expandLines(th theme, key string, args map[string]any, summary string, opt renderOpts, contentW int) []Line {
-	const indent = "   "
+	pipe := th.border.Render(" │ ")
+	end := th.border.Render(" ╰ ")
+	blank := th.border.Render("   ")
 	out := make([]Line, 0, resultLines+4)
-	add := func(text, foldKey string) {
+	add := func(prefix, text, foldKey string) {
 		out = append(out, Line{
-			Text: ansi.Truncate(indent+text, contentW, "…"),
+			Text: ansi.Truncate(prefix+text, contentW, "…"),
 			Key:  foldKey, Lane: LaneTool, Expanded: true,
 		})
 	}
 
 	for _, kv := range argKVRows(th, args) {
-		add(kv, "")
+		add(pipe, kv, "")
 	}
 	if body := strings.TrimSpace(maskSecrets(summary)); body != "" {
-		add(th.dim.Render("── output ──"), "")
+		add(pipe, th.dim.Render("── output ──"), "")
 		for _, l := range trimTop(body, resultLines) {
-			add(th.body.Render(l), "")
+			add(pipe, th.body.Render(l), "")
 		}
 	}
 
@@ -942,15 +1006,12 @@ func expandLines(th theme, key string, args map[string]any, summary string, opt 
 	rawOpen := opt.Expanded[rawKey]
 	switch {
 	case rawOpen:
-		add(th.dim.Render("raw ⌃"), rawKey)
+		add(end, th.dim.Render("raw ⌃"), rawKey)
 		for _, l := range rawFold(th, args, summary) {
-			out = append(out, Line{
-				Text: ansi.Truncate("     "+l, contentW, "…"),
-				Lane: LaneTool, Expanded: true,
-			})
+			add(blank+"  ", l, "")
 		}
 	default:
-		add(th.dim.Render("raw ⌄"), rawKey)
+		add(end, th.dim.Render("raw ⌄"), rawKey)
 	}
 	return out
 }
@@ -1042,33 +1103,70 @@ func highlightJSONKeys(th theme, line string) string {
 
 const findingKeyPrefix = "finding:"
 
-// findingCard is one finding row: a severity-colored border cell, the badge and
-// the title in text. No fill, no reverse video — the spec's law leaves color in
-// foreground, borders and glyphs only.
-func findingCard(th theme, it TimelineItem, kind AgentKind, contentW int, flash bool) []Line {
+// findingCard is a foreground-only finding card: 2-line open-left-border card
+// in comfortable mode (header + wrapped title), or 1-line in compact mode.
+// Every line carries findingKeyPrefix+FindingID so clicking anywhere on the
+// card opens detailModal.
+func findingCard(th theme, it TimelineItem, kind AgentKind, contentW int, flash, compact bool) []Line {
 	sev := strings.ToLower(strings.TrimSpace(it.Severity))
 	if sev == "" {
 		sev = "unknown"
 	}
 	style := severityStyle(th, sev)
 	badge := "▲ " + strings.ToUpper(sev)
-	title := it.Text
-	var body string
+	title := maskSecrets(it.Text)
+	key := ""
+	if it.FindingID != "" {
+		key = findingKeyPrefix + it.FindingID // enter or a click opens its detail
+	}
+
+	if compact {
+		var body string
+		if flash {
+			body = style.Render("▌ " + badge + " · " + ansi.Strip(title))
+		} else {
+			body = style.Render("▌") + style.Bold(true).Render(" "+badge) +
+				th.dim.Render(" · ") + th.body.Bold(true).Render(title)
+			if it.Agent != "" && !isSystemAgent(it.Agent) {
+				body += th.dim.Render("  " + displayName(it.Agent))
+			}
+		}
+		return []Line{{
+			Text: ansi.Truncate(body, contentW, "…"), Key: key,
+			Lane: LaneFinding, Agent: it.Agent, Kind: kind,
+		}}
+	}
+
+	badgeStyle := style.Bold(true)
+	agentSt, hintSt, bodySt := th.dim, th.dim, th.body.Bold(true)
 	if flash {
-		// One-shot flash: the whole row wears the severity color for 600ms.
-		body = style.Render("▌ " + badge + " · " + ansi.Strip(title))
-	} else {
-		body = style.Render("▌") + style.Bold(true).Render(" "+badge) +
-			th.dim.Render(" · ") + th.body.Bold(true).Render(title)
-		if it.Agent != "" && !isSystemAgent(it.Agent) {
-			body += th.dim.Render("  " + displayName(it.Agent))
+		agentSt, hintSt, bodySt = style, style, style.Bold(true)
+	}
+	left := style.Render("▌") + badgeStyle.Render(" "+badge)
+	if it.Agent != "" && !isSystemAgent(it.Agent) {
+		left += agentSt.Render(" · " + displayName(it.Agent))
+	}
+	line1 := ansi.Truncate(left, contentW, "…")
+	if it.FindingID != "" {
+		hint := hintSt.Render("↗ open")
+		lw, rw := ansi.StringWidth(left), ansi.StringWidth(hint)
+		if lw+2+rw <= contentW {
+			line1 = left + strings.Repeat(" ", contentW-lw-rw) + hint
 		}
 	}
-	row := Line{Text: ansi.Truncate(body, contentW, "…"), Lane: LaneFinding, Agent: it.Agent, Kind: kind}
-	if it.FindingID != "" {
-		row.Key = findingKeyPrefix + it.FindingID // enter or a click opens its detail
+
+	out := []Line{{Text: line1, Key: key, Lane: LaneFinding, Agent: it.Agent, Kind: kind}}
+	titleLines := wrapBody(ansi.Strip(title), max(contentW-2, 8))
+	if len(titleLines) == 0 {
+		titleLines = []string{""}
 	}
-	return []Line{row}
+	for _, tl := range titleLines {
+		out = append(out, Line{
+			Text: ansi.Truncate(style.Render("▌ ")+bodySt.Render(tl), contentW, "…"),
+			Key:  key, Lane: LaneFinding, Agent: it.Agent, Kind: kind,
+		})
+	}
+	return out
 }
 
 // severityStyle maps a finding severity onto its badge color.
@@ -1079,10 +1177,9 @@ func severityStyle(th theme, sev string) lipgloss.Style {
 	return th.dim
 }
 
-// renderHeader is the one-row status bar; the budget meter sits inline after
-// the cost while a cap is known.
+// renderHeader is the one-row status bar: identity on the left (status, target,
+// badges) and telemetry on the right (model, cost + budget bar, turns, tokens).
 func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
-	sep := th.dim.Render(" ▏ ")
 	word, style := statusWord(th, snap, opt)
 	status := style.Render(word)
 	if opt.Replay != "" {
@@ -1098,12 +1195,12 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 	if capUSD <= 0 {
 		capUSD = opt.ConfigBudget
 	}
-	cost := formatUSD(opt.BudgetShown)
+	cost := th.body.Render(formatUSD(opt.BudgetShown))
 	if capUSD > 0 {
-		cost += " / " + formatUSD(capUSD) + " " + renderBudgetBar(th, opt.BudgetShown, capUSD)
+		cost = th.body.Render(formatUSD(opt.BudgetShown)+" / "+formatUSD(capUSD)) + " " + renderBudgetBar(th, opt.BudgetShown, capUSD)
 	} else {
 		// No cap: say what the meter actually is, not a disabled knob.
-		cost += " · unbudgeted"
+		cost += th.dim.Render(" · unbudgeted")
 	}
 	// Total tokens across every agent (input + output). Cached input is a
 	// subset of input in both provider adapters, never an extra token pool.
@@ -1117,45 +1214,40 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 		turns = fmt.Sprintf("%d/%d turns", snap.Turns, opt.MaxTurns)
 	}
 
-	// Segments keep their order on screen; when the row is too narrow the least
-	// important one leaves whole (tokens, then turns, then model) instead of a
-	// word being cut mid-way. Status, cost and the target always stay.
-	segs := []struct {
+	type headerSeg struct {
 		text string
 		drop int // 0 = never dropped; higher leaves first
-	}{
-		{status, 0},
-		{th.body.Render(model), 1},
-		{th.body.Render(cost), 0},
-		{th.dim.Render(turns), 2},
-		{th.dim.Render(tokens), 3},
-		{th.dim.Render(targetOrRun(snap)), 0},
+	}
+	target := strings.TrimSpace(targetOrRun(snap))
+	leftSegs := []headerSeg{{status, 0}}
+	if target != "" {
+		leftSegs = append(leftSegs, headerSeg{th.body.Bold(true).Render(target), 0})
 	}
 	if opt.Auto {
-		segs = append(segs, struct {
-			text string
-			drop int
-		}{th.styleWarn.Render("full auto"), 2})
+		leftSegs = append(leftSegs, headerSeg{th.styleWarn.Render("full auto"), 2})
 	}
 	// The coverage badge rides the header only when it gates something
 	// (non-light): same drop tier as the tokens segment, so a narrow row loses
 	// it early rather than crowding out status, cost and target.
 	if p := strings.TrimSpace(opt.CoverageProfile); p != "" && p != "light" {
-		segs = append(segs, struct {
-			text string
-			drop int
-		}{th.dim.Render("cov:" + p), 3})
+		leftSegs = append(leftSegs, headerSeg{th.dim.Render("cov:" + p), 3})
 	}
 	// "stops when done" rides the header when the run ends on its task; same
 	// drop tier as the coverage badge.
 	if opt.StopWhenDone {
-		segs = append(segs, struct {
-			text string
-			drop int
-		}{th.dim.Render("stops when done"), 3})
+		leftSegs = append(leftSegs, headerSeg{th.dim.Render("stops when done"), 3})
 	}
-	width := max(opt.Width, 16)
-	join := func() string {
+
+	rightSegs := []headerSeg{
+		{th.body.Render(model), 1},
+		{cost, 0},
+		{th.dim.Render(turns), 2},
+		{th.dim.Render(tokens), 3},
+	}
+
+	leftSep := th.dim.Render(" · ")
+	rightSep := th.dim.Render(" ▏ ")
+	joinSegs := func(segs []headerSeg, sep string) string {
 		parts := make([]string, 0, len(segs))
 		for _, s := range segs {
 			if s.drop >= 0 {
@@ -1164,16 +1256,36 @@ func renderHeader(snap Snapshot, th theme, opt renderOpts) []string {
 		}
 		return strings.Join(parts, sep)
 	}
-	row := join()
-	for level := 3; level >= 1 && ansi.StringWidth(row) > width; level-- {
-		for i := range segs {
-			if segs[i].drop == level {
-				segs[i].drop = -1
+
+	width := max(opt.Width, 16)
+	leftStr, rightStr := joinSegs(leftSegs, leftSep), joinSegs(rightSegs, rightSep)
+	for level := 3; level >= 1 && ansi.StringWidth(leftStr)+2+ansi.StringWidth(rightStr) > width; level-- {
+		for i := range leftSegs {
+			if leftSegs[i].drop == level {
+				leftSegs[i].drop = -1
 			}
 		}
-		row = join()
+		for i := range rightSegs {
+			if rightSegs[i].drop == level {
+				rightSegs[i].drop = -1
+			}
+		}
+		leftStr, rightStr = joinSegs(leftSegs, leftSep), joinSegs(rightSegs, rightSep)
 	}
-	return []string{ansi.Truncate(row, width, "…")}
+
+	lw, rw := ansi.StringWidth(leftStr), ansi.StringWidth(rightStr)
+	if lw+2+rw > width && target != "" {
+		// Long target names truncate before pushing status or cost off-row.
+		if maxTarget := width - ansi.StringWidth(status) - ansi.StringWidth(leftSep) - 2 - rw; maxTarget >= 4 {
+			leftSegs[1].text = th.body.Bold(true).Render(ansi.Truncate(target, maxTarget, "…"))
+			leftStr = joinSegs(leftSegs, leftSep)
+			lw = ansi.StringWidth(leftStr)
+		}
+	}
+	if lw+2+rw <= width {
+		return []string{leftStr + strings.Repeat(" ", width-lw-rw) + rightStr}
+	}
+	return []string{ansi.Truncate(leftStr+"  "+rightStr, width, "…")}
 }
 
 // targetOrRun is the header's identity: the engagement target (what the
@@ -1215,7 +1327,8 @@ func clock(d time.Duration) string {
 	return "0s"
 }
 
-// renderBudgetBar draws the animated fill: filled cells accent, remainder dim.
+// renderBudgetBar draws the animated fill colored by spend pressure (<70% calm
+// body, 70%–90% warning amber, >90% error crimson) with a dim remainder.
 func renderBudgetBar(th theme, shown, capUSD float64) string {
 	cells := barCells
 	frac := 0.0
@@ -1223,9 +1336,21 @@ func renderBudgetBar(th theme, shown, capUSD float64) string {
 		frac = clamp01(shown / capUSD)
 	}
 	filled := min(int(frac*float64(cells)+0.5), cells)
-	bar := th.styleLead.Render(strings.Repeat("━", filled)) +
-		th.dim.Render(strings.Repeat("─", cells-filled))
-	return bar + th.dim.Render(fmt.Sprintf(" %d%%", int(frac*100+0.5))) // cells+4 wide
+	fillStyle := th.body
+	switch {
+	case frac > 0.90:
+		fillStyle = th.styleErr
+	case frac >= 0.70:
+		fillStyle = th.styleWarn
+	}
+	var bar strings.Builder
+	if filled > 0 {
+		bar.WriteString(fillStyle.Render(strings.Repeat("━", filled)))
+	}
+	if cells-filled > 0 {
+		bar.WriteString(th.dim.Render(strings.Repeat("─", cells-filled)))
+	}
+	return bar.String() + th.dim.Render(fmt.Sprintf(" %d%%", int(frac*100+0.5))) // cells+4 wide
 }
 
 // activityRow is the one activity format everywhere: `◷ recon thinking 12s`.
@@ -1406,23 +1531,32 @@ func railTreeRows(snap Snapshot, collapsed map[string]bool) []railTreeRow {
 	return out
 }
 
-// railLines is the right column: one line per VISIBLE agent (glyph, name,
-// finding count, state) in tree order — lead first, children under their
-// parent with dim guides, descendants of a collapsed parent hidden — then the
-// footer counters. Every row comes from Snapshot.Agents; nothing is invented.
+// railLines is the right column: an AGENTS label row, one line per VISIBLE
+// agent (glyph, name, finding count, state) in tree order — lead first,
+// children under their parent with dim guides, descendants of a collapsed
+// parent hidden. Every row comes from Snapshot.Agents; nothing is invented.
 func railLines(snap Snapshot, th theme, opt renderOpts) []railLine {
+	railW := opt.railW()
 	spin := spinFrame(opt.Frame)
+	rows := railTreeRows(snap, opt.RailCollapsed)
 	var lines []railLine
+	if len(rows) > 0 {
+		lines = append(lines, railLine{text: th.dim.Render("AGENTS"), agent: -1, disc: -1})
+	}
 	shown := 0
 
-	for _, row := range railTreeRows(snap, opt.RailCollapsed) {
+	for _, row := range rows {
 		i := row.agent
 		a := snap.Agents[i]
 		shown++
 		style := agentStyle(th, a.Kind)
 		hot := opt.Hover == hitRailRow+strconv.Itoa(i)
+		selected := i == opt.RailSel
 		if hot {
 			style = style.Underline(true) // hover: foreground-only (§7)
+		}
+		if selected {
+			style = style.Bold(true)
 		}
 		// One status indicator per row, on the right: the suffix (spinner, ❚❚,
 		// ✓, ✗) owns the state — the old title also carried stateGlyph, so every
@@ -1446,19 +1580,21 @@ func railLines(snap Snapshot, th theme, opt renderOpts) []railLine {
 		case a.State != "":
 			suffix += " " + th.styleErr.Render("✗")
 		}
-		text := ""
+		marker := "  "
+		if selected {
+			marker = th.selected.Render("› ")
+		}
+		prefix := ""
 		if row.prefix != "" {
-			text = th.dim.Render(row.prefix)
+			prefix = th.dim.Render(row.prefix)
 		}
-		text += style.Render(ansi.Truncate(title, max(railWidth-ansi.StringWidth(suffix)-ansi.StringWidth(row.prefix), 8), "…")) + suffix
-		if i == opt.RailSel {
-			selStyle := th.selected
-			if hot {
-				selStyle = selStyle.Underline(true)
-			}
-			text = selStyle.Render(ansi.Strip(text))
+		room := max(railW-2-ansi.StringWidth(suffix)-ansi.StringWidth(row.prefix), 8)
+		text := marker + prefix + style.Render(ansi.Truncate(title, room, "…")) + suffix
+		disc := row.disc
+		if disc >= 0 {
+			disc += 2
 		}
-		lines = append(lines, railLine{text: text, agent: i, disc: row.disc})
+		lines = append(lines, railLine{text: text, agent: i, disc: disc})
 	}
 
 	// No footer: spend and turns live in the header, findings in the context

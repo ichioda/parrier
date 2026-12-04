@@ -40,6 +40,9 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 		}
 		return method, pick("url")
 	case "browser":
+		if obj := browserArgs(args["args"]); obj != "" {
+			return "browse", obj
+		}
 		if inner, ok := args["args"].(map[string]any); ok {
 			return "browse", firstString(inner, "url", "action")
 		}
@@ -72,14 +75,32 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 		return "search skills", quoted(pick("query", "terms"))
 	case "record_finding":
 		return "record finding", pick("title", "id")
+	case "record_lead":
+		return "record lead", pick("title", "id")
+	case "confirm_finding":
+		return "confirm finding", pick("id", "finding_id")
+	case "record_impact":
+		return "record impact", pick("finding_id", "id")
+	case "pursue_finding":
+		return "pursue finding", pick("finding_id", "id")
+	case "validate_finding":
+		return "validate finding", pick("finding_id", "id")
+	case "chain_propose":
+		return "propose chains", ""
 	case "delete_finding":
 		return "delete finding", pick("id")
 	case "record_coverage":
 		return "record coverage", pick("area", "surface", "summary")
+	case "compare_identities":
+		return "compare identities", pick("url")
+	case "identity_replay":
+		return "replay identity", pick("url")
 	case "spawn_agents":
 		return "spawn agents", spawnNames(args["agents"])
 	case "wait_agents":
 		return "wait for agents", ""
+	case "wait_for_workers":
+		return "wait for workers", ""
 	case "agent_finish":
 		return "finish", ""
 	case "finish_scan":
@@ -104,12 +125,24 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 		return "rotate proxy", ""
 	case "setup_android_proxy":
 		return "set device proxy", ""
+	case "frida_script":
+		obj := strings.TrimSpace(pick("mode") + " " + pick("pattern"))
+		if obj == "" {
+			obj = pick("target")
+		}
+		return "frida script", obj
 	}
 	if rest, ok := strings.CutPrefix(name, "frida_"); ok {
 		return "frida " + strings.ReplaceAll(rest, "_", " "), pick("package", "target", "pattern")
 	}
 	if rest, ok := strings.CutPrefix(name, "proxy_"); ok {
 		return "proxy " + strings.ReplaceAll(rest, "_", " "), pick("id", "url", "query")
+	}
+	if rest, ok := strings.CutPrefix(name, "probe_"); ok {
+		return "probe " + strings.ReplaceAll(rest, "_", " "), pick("url", "target", "flow")
+	}
+	if rest, ok := strings.CutPrefix(name, "recon_"); ok {
+		return "recon " + strings.ReplaceAll(rest, "_", " "), pick("url", "target")
 	}
 	// Unknown (future tools): the name in words, nothing guessed.
 	if name == "" {
@@ -163,14 +196,48 @@ func spawnNames(v any) string {
 	return strings.Join(names, ", ")
 }
 
+// browserArgs joins the first two meaningful browser CLI arguments, skipping any
+// explicit or auto-injected `--session <name>` / `--session=<name>` flag.
+func browserArgs(v any) string {
+	var raw []string
+	switch x := v.(type) {
+	case []any:
+		for _, item := range x {
+			if s := argString(item); s != "" {
+				raw = append(raw, s)
+			}
+		}
+	case []string:
+		for _, item := range x {
+			if s := strings.Join(strings.Fields(item), " "); s != "" {
+				raw = append(raw, s)
+			}
+		}
+	default:
+		return ""
+	}
+	kept := make([]string, 0, 2)
+	for i := 0; i < len(raw) && len(kept) < 2; i++ {
+		if raw[i] == "--session" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(raw[i], "--session=") {
+			continue
+		}
+		kept = append(kept, raw[i])
+	}
+	return strings.Join(kept, " ")
+}
+
 // toolTitle is the styled phrase for a row: the verb in the body color, the
 // object dim and masked, cut to fit `room` cells. Empty object = verb alone.
 func toolTitle(th theme, name string, args map[string]any, room int) string {
 	verb, object := toolPhrase(name, args)
 	out := th.body.Render(verb)
 	if object = maskSecrets(object); object != "" {
-		if left := room - ansi.StringWidth(verb) - 1; left >= 6 {
-			out += " " + th.dim.Render(ansi.Truncate(object, left, "…"))
+		if left := room - ansi.StringWidth(verb) - 2; left >= 6 {
+			out += "  " + th.dim.Render(ansi.Truncate(object, left, "…"))
 		}
 	}
 	return out

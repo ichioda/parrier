@@ -104,12 +104,12 @@ func TestRunningLayoutFits(t *testing.T) {
 	for _, size := range [][2]int{{80, 30}, {99, 40}} {
 		r := runningFixture(t, size[0], size[1], liveEvents()...)
 		out := stripANSI(r.render())
-		if strings.Contains(out, "   to-do ") {
+		if strings.Contains(out, "  to-do ") {
 			t.Fatalf("%d cols: rail should be hidden:\n%s", size[0], out)
 		}
 		r.Update(teaKey("ctrl+a"))
 		out = stripANSI(r.render())
-		if !strings.Contains(out, "   to-do ") {
+		if !strings.Contains(out, "  to-do ") {
 			t.Fatalf("%d cols: ctrl+a did not overlay the rail:\n%s", size[0], out)
 		}
 		if rows := strings.Split(out, "\n"); len(rows) != size[1] {
@@ -384,7 +384,7 @@ func TestRunningScreenWithRealChild(t *testing.T) {
 	})
 	r.skipReveal()
 	out := stripANSI(r.render())
-	for _, want := range []string{"● live", "frida spawn hook", "▲ HIGH · Exported activity is unprotected"} {
+	for _, want := range []string{"● live", "frida spawn hook", "▌ ▲ HIGH · lead", "▌ Exported activity is unprotected"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("live view missing %q:\n%s", want, out)
 		}
@@ -407,7 +407,7 @@ func TestRunningScreenWithRealChild(t *testing.T) {
 		return false
 	})
 	r.skipReveal()
-	if out := stripANSI(r.render()); !strings.Contains(out, "▎  you") || !strings.Contains(out, "ack: focus on the deeplink") {
+	if out := stripANSI(r.render()); !strings.Contains(out, "▎ ❯ you") || !strings.Contains(out, "ack: focus on the deeplink") {
 		t.Fatalf("instruction not reflected in the transcript:\n%s", out)
 	}
 
@@ -1297,7 +1297,7 @@ func TestEchoDeliveredOnEvent(t *testing.T) {
 	}
 	appendEvent(t, r, 100, events.NewInstructionDelivered("lead", 1))
 	out := stripANSI(r.render())
-	if !strings.Contains(out, "you  ● delivered") || !strings.Contains(out, "you  ○ queued") {
+	if !strings.Contains(out, "❯ you") || !strings.Contains(out, "● delivered") || !strings.Contains(out, "○ queued") {
 		t.Fatalf("want one delivered and one queued:\n%s", out)
 	}
 	if !r.echoes[0].Delivered || r.echoes[1].Delivered {
@@ -1843,5 +1843,120 @@ func TestFreeformDecisionEchoDeliveredOnEngineResolve(t *testing.T) {
 	r.render()
 	if !r.echoes[0].Delivered {
 		t.Fatal("engine decision_resolved did not deliver the echo")
+	}
+}
+
+func TestRedrawIntegratedTickerDividerMergedStatusAndTitledBox(t *testing.T) {
+	evs := append(liveEvents(), events.NewAgentStarted("recon", "recon", "m", "lead"))
+	for i := 0; i < 30; i++ {
+		evs = append(evs, events.NewAgentMessage("lead", "filler transcript line to allow scrolling up"))
+		evs = append(evs, events.NewAgentMessage("recon", "recon filler line to allow scrolling up"))
+	}
+
+	for _, size := range [][2]int{{120, 34}, {140, 40}} {
+		w, h := size[0], size[1]
+		r := runningFixture(t, w, h, evs...)
+		r.skipReveal()
+		r.notice("sandbox: android image active")
+		frame := r.render()
+		plain := stripANSI(frame)
+		lines := strings.Split(plain, "\n")
+		if len(lines) != h {
+			t.Fatalf("%dx%d: rendered %d rows, want %d", w, h, len(lines), h)
+		}
+
+		// 1. Integrated ticker rule at row 1 with ┬ aligned exactly over │ divider.
+		railW := railWidthFor(w)
+		divX := w - railW - 2
+		if got := ansi.Cut(lines[1], divX, divX+1); got != "┬" {
+			t.Fatalf("%dx%d: ticker rule col %d = %q, want ┬\n%s", w, h, divX, got, lines[1])
+		}
+		if got := ansi.Cut(lines[2], divX, divX+1); got != "│" {
+			t.Fatalf("%dx%d: body col %d = %q, want │\n%s", w, h, divX, got, lines[2])
+		}
+		if !strings.HasSuffix(lines[1], "! log") || !strings.Contains(lines[1], "sandbox: android image active") {
+			t.Fatalf("%dx%d: ticker row missing notice or ! log: %q", w, h, lines[1])
+		}
+
+		// 2. Hit rects align truthfully with transcript, rail, and titled prompt box.
+		if !strings.Contains(frame, "AGENTS") {
+			t.Fatalf("%dx%d: AGENTS rail header missing", w, h)
+		}
+		railRect, ok := r.hits.find(hitRailRow + "1")
+		if !ok || railRect.x != w-railW || railRect.w != railW {
+			t.Fatalf("%dx%d: recon rail rect = %+v, want x=%d w=%d", w, h, railRect, w-railW, railW)
+		}
+		if tx := firstRect(t, r.hits, hitTxLine); tx.w != w-railW-3 {
+			t.Fatalf("%dx%d: transcript hit width = %d, want %d", w, h, tx.w, w-railW-3)
+		}
+
+		// 3. Titled prompt box: lead default, recon when filtered, ⚠ decision when waiting.
+		if !strings.Contains(plain, "╭─ lead ─") {
+			t.Fatalf("%dx%d: prompt box missing lead title:\n%s", w, h, plain)
+		}
+		prect, ok := r.hits.find(hitPrompt)
+		if !ok || prect.x != 2 || prect.w != w-6 {
+			t.Fatalf("%dx%d: hitPrompt = %+v, want x=2 w=%d", w, h, prect, w-6)
+		}
+
+		// Filtered chat + unread pill share the single merged status row without shifting layout.
+		r.agentFilter = "recon"
+		r.render()
+		r.Update(teaKey("pgup"))
+		appendEvent(t, r, 999, events.NewAgentMessage("recon", "unread worker line"))
+		filtered := stripANSI(r.render())
+		if len(strings.Split(filtered, "\n")) != h {
+			t.Fatalf("%dx%d: filtered+pill changed frame height", w, h)
+		}
+		if !strings.Contains(filtered, "← recon · esc lead") || !strings.Contains(filtered, "new events  ⏎") {
+			t.Fatalf("%dx%d: merged status row missing filter/pill:\n%s", w, h, filtered)
+		}
+		if !strings.Contains(filtered, "╭─ recon ─") {
+			t.Fatalf("%dx%d: filtered prompt box missing recon title:\n%s", w, h, filtered)
+		}
+		pillRect, ok := r.hits.find(hitPill)
+		if !ok || pillRect.x+pillRect.w != w {
+			t.Fatalf("%dx%d: hitPill = %+v, want right-aligned at %d", w, h, pillRect, w)
+		}
+		filteredFrame := r.render()
+		assertNoNonCaretBackgroundSGR(t, filteredFrame, r)
+
+		// Pending decision banner pins key hints on the right even with a long question.
+		longQ := strings.Repeat("verify-long-command-argument ", 8)
+		dec := PendingDecision{ID: "d1", Agent: "lead", Tool: "exec_command", Risk: "high", Text: longQ}
+		banner := ansi.Strip(decisionBannerLine(dec, 2, r.th, w))
+		if !strings.HasSuffix(banner, "· y approve · n deny · +1 more") || ansi.StringWidth(banner) != w {
+			t.Fatalf("%dx%d: approval banner cut hints or wrong width: %q", w, h, banner)
+		}
+		optDec := PendingDecision{ID: "d2", Agent: "lead", Tool: "request_decision", Text: longQ, Options: []string{"alpha", "beta"}}
+		optBanner := ansi.Strip(decisionBannerLine(optDec, 1, r.th, w))
+		if !strings.HasSuffix(optBanner, "· 1–9 answer") || ansi.StringWidth(optBanner) != w {
+			t.Fatalf("%dx%d: option banner cut hints or wrong width: %q", w, h, optBanner)
+		}
+
+		// Waiting decision switches prompt box title to ⚠ decision.
+		applyDecision(t, r, &events.Event{
+			Type: "decision_requested", ID: "op-9", Agent: "lead", Tool: "exec_command", Question: longQ, Risk: "high",
+		}, 1000)
+		decFrame := r.render()
+		if !strings.Contains(stripANSI(decFrame), "╭─ ⚠ decision ─") {
+			t.Fatalf("%dx%d: waiting decision prompt box title missing:\n%s", w, h, stripANSI(decFrame))
+		}
+		assertNoNonCaretBackgroundSGR(t, decFrame, r)
+	}
+}
+
+func assertNoNonCaretBackgroundSGR(t *testing.T, frame string, r *runScreen) {
+	t.Helper()
+	promptRect, hasPrompt := r.hits.find(hitPrompt)
+	for y, line := range strings.Split(frame, "\n") {
+		hits := backgroundSGR(line)
+		if len(hits) == 0 {
+			continue
+		}
+		if hasPrompt && y >= promptRect.y && y < promptRect.y+promptRect.h {
+			continue
+		}
+		t.Fatalf("row %d emitted background SGR %v outside prompt caret: %q", y, hits, line)
 	}
 }

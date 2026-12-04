@@ -16,7 +16,7 @@ func TestBlockedTodoIsOrderedAndMarked(t *testing.T) {
 	}
 	th := newTheme(true)
 	blocked := detailItem{Title: "exploit the upload", Tag: normTodoStatus("blocked")}
-	plain := ansi.Strip(detailRow(detailTodos, blocked, false, th))
+	plain := ansi.Strip(detailRow(detailTodos, blocked, false, th, railWidth))
 	if !strings.Contains(plain, "⊘") || strings.Contains(plain, "○") {
 		t.Fatalf("blocked row not marked: %q", plain)
 	}

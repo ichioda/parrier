@@ -129,7 +129,7 @@ func TestTodoTabOrderProgressAndOverflow(t *testing.T) {
 		t.Fatalf("order = %q … %q, want in_progress first, done last", got[0].Tag, got[len(got)-1].Tag)
 	}
 
-	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, false, 8, newTheme(true), false)
+	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, false, 8, newTheme(true), false, railWidth)
 	var dump []string
 	for _, l := range menu {
 		if w := ansi.StringWidth(l.text); w > railWidth {
@@ -141,12 +141,13 @@ func TestTodoTabOrderProgressAndOverflow(t *testing.T) {
 	if !strings.Contains(dump[0], "to-do 1/10") {
 		t.Fatalf("tab must show done/total progress: %q", dump[0])
 	}
-	// dump[2] is the pinned "▶ now:" line; the active item leads the list below it.
-	if !strings.Contains(dump[2], "▶ now: probe the auth") {
-		t.Fatalf("panel must name the active step: %q", dump[2])
+	// At index=0 (start==0), the active item leads directly under the rule
+	// without repeating a duplicate "▶ now:" banner.
+	if strings.Contains(text, "▶ now:") {
+		t.Fatalf("duplicate pinned now line shown at top of list:\n%s", text)
 	}
-	if !strings.Contains(dump[3], "▶") || !strings.Contains(dump[3], "probe the auth") {
-		t.Fatalf("active item must lead: %q", dump[3])
+	if !strings.Contains(dump[2], "▶") || !strings.Contains(dump[2], "probe the auth") {
+		t.Fatalf("active item must lead: %q", dump[2])
 	}
 	if !strings.Contains(text, "more") {
 		t.Fatalf("overflow must say how much is hidden:\n%s", text)
@@ -154,9 +155,15 @@ func TestTodoTabOrderProgressAndOverflow(t *testing.T) {
 	if strings.Contains(text, "›") {
 		t.Fatalf("an unfocused panel must not draw a selection:\n%s", text)
 	}
-	focused := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, true, 8, newTheme(true), false)
-	if !strings.Contains(ansi.Strip(focused[3].text), "›") {
-		t.Fatalf("a focused panel must mark the selected row: %q", ansi.Strip(focused[3].text))
+	focused := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, true, 8, newTheme(true), false, railWidth)
+	if !strings.Contains(ansi.Strip(focused[2].text), "›") {
+		t.Fatalf("a focused panel must mark the selected row: %q", ansi.Strip(focused[2].text))
+	}
+	// Once scrolled past the active item (start > 0), the pinned "▶ now:" line
+	// appears so the active step remains visible.
+	scrolled := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 6, true, 8, newTheme(true), false, railWidth)
+	if got := ansi.Strip(scrolled[2].text); !strings.Contains(got, "▶ now: probe the auth") {
+		t.Fatalf("scrolled panel must pin active step: %q", got)
 	}
 	r.detailTab, r.detailIndex = detailTodos, 0
 	r.openDetail()

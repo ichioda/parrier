@@ -17,6 +17,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"parrier/internal/events"
 )
@@ -2021,47 +2022,53 @@ func (r *runScreen) markViewed(agent string) {
 // gets every row the fixed chrome does not use, so the input box never scrolls
 // off a short terminal.
 func (r *runScreen) layout() {
-	railVisible := r.railVisible()
+	railW := r.railW()
 	tw := r.w
-	if railVisible {
-		tw = r.w - railWidth - 2
+	if r.w >= railMinScreen && !r.railOverlay {
+		tw = r.w - railW - 3
 	}
-	headerH := 1 // the budget meter is inline now: the header is always one row
+	const (
+		headerH     = 1 // the budget meter is inline: the header is always one row
+		tickerRuleH = 1 // integrated ticker + top rule
+		statusRowH  = 1 // merged decision / autocomplete / thinking / unread pill row
+		hintH       = 1
+	)
 	chipsH := 0
-	if len(r.chips) > 0 {
+	if len(r.chips) > 0 && !r.replay {
 		chipsH = 1
-	}
-	// A replay has nothing to steer, so it draws no prompt box at all: a
-	// disabled box still invites typing that can never land anywhere.
-	if r.replay {
-		chipsH = 0
 	}
 	// The 16-cell floor may exceed the transcript budget at narrow widths,
 	// pushing the rail column off-screen (audit #7): when the rail is drawn
 	// the viewport never spends more than its budget.
 	vpW := max(tw, 16)
-	if r.railVisible() {
-		vpW = max(min(tw, r.w-railWidth-2), 10)
+	if r.w >= railMinScreen && !r.railOverlay {
+		vpW = max(min(tw, r.w-railW-3), 10)
 	}
 	r.vp.SetWidth(vpW)
 	// box border (2) + horizontal padding (2): the textarea's rendered line must
 	// fit the box's inner width or lipgloss re-wraps every full row.
-	r.ta.SetWidth(max(r.w-6, 16))
+	r.ta.SetWidth(max(r.w-6, 12))
 	// The prompt box grows with its wrapped rows (border 2 + content rows),
 	// so the body takes whatever is left over — never overlapping it.
 	boxH := r.ta.Height() + 2
 	if r.replay {
 		boxH = 0
 	}
-	// header + ticker + rule + body + pill + thinking + box + chips + hint. The
-	// ticker and the thinking status line are one fixed row each whether or not
-	// they spell anything out, so the body never moves when they fade.
-	r.bodyH = max(r.h-headerH-1-1-1-boxH-chipsH-1-1, 3)
+	// header(1) + tickerRule(1) + body + statusRow(1) + boxH + chipsH + hint(1).
+	r.bodyH = max(r.h-headerH-tickerRuleH-statusRowH-boxH-chipsH-hintH, 3)
 	r.vp.SetHeight(r.bodyH)
 }
 
 func (r *runScreen) railVisible() bool {
 	return r.railOverlay || r.w >= railMinScreen
+}
+
+func (r *runScreen) railW() int {
+	w := railWidthFor(r.w)
+	if r.railOverlay && r.w > 0 && w > r.w {
+		return max(r.w, 16)
+	}
+	return w
 }
 
 // View renders the running screen on the alternate screen.
@@ -2155,21 +2162,21 @@ func (r *runScreen) render() string {
 	rows = append(rows, header...)
 	tickerY := len(rows)
 	rows = append(rows, r.tickerRow(now))
-	rows = append(rows, r.th.dim.Render(strings.Repeat("─", r.w)))
 
 	// Body. Every transcript row is one click band (the viewport window starts at
 	// YOffset), every rail row belongs to its agent block. Both are recorded from
 	// the strings that are actually placed, so the rows above them fix their y.
 	r.hits.reset()
-	// The ticker is the drawer's second handle, right under the header.
+	// The integrated ticker rule is the drawer's handle directly under the header.
 	r.hits.add(hitTicker, 0, tickerY, r.w, 1)
 	bodyTop := len(rows)
 	bodyH := r.vp.Height()
+	railW := r.railW()
 	rail := railLines(snap, r.th, opt)
 	// The context menu lives in the rail's empty space: vulns, this agent's
 	// to-do and shared notes. Ids are recorded on the rows actually placed.
 	rail = append(rail, railLine{agent: -1, disc: -1})
-	rail = append(rail, renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th, r.replay)...)
+	rail = append(rail, renderDetailMenu(&r.ctxMemo, snap, r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, bodyH-len(rail), r.th, r.replay, railW)...)
 	for len(rail) < bodyH {
 		rail = append(rail, railLine{agent: -1, disc: -1})
 	}
@@ -2178,15 +2185,20 @@ func (r *runScreen) render() string {
 	for i, l := range rail {
 		railText[i] = l.text
 	}
-	railX := r.w - railWidth
+	railX := r.w - railW
 	switch {
 	case r.railOverlay:
 		railX = 0
 		rows = append(rows, railText...)
 	case r.w >= railMinScreen:
-		joined := lipgloss.JoinHorizontal(lipgloss.Top, r.vp.View(), "  ", strings.Join(railText, "\n"))
+		div := r.th.border.Render(" │ ")
+		divLines := make([]string, bodyH)
+		for i := range divLines {
+			divLines[i] = div
+		}
+		joined := lipgloss.JoinHorizontal(lipgloss.Top, r.vp.View(), strings.Join(divLines, "\n"), strings.Join(railText, "\n"))
 		rows = append(rows, strings.Split(joined, "\n")...)
-		r.addTranscriptHits(bodyTop, bodyH, r.w-railWidth-2)
+		r.addTranscriptHits(bodyTop, bodyH, r.w-railW-3)
 	default:
 		rows = append(rows, strings.Split(r.vp.View(), "\n")...)
 		r.addTranscriptHits(bodyTop, bodyH, r.w)
@@ -2199,10 +2211,10 @@ func (r *runScreen) render() string {
 				r.hits.add(s.id, railX+s.x, bodyTop+i, s.w, 1)
 			}
 			if l.id != "" {
-				r.hits.add(l.id, railX, bodyTop+i, railWidth, 1)
+				r.hits.add(l.id, railX, bodyTop+i, railW, 1)
 			}
 			if l.agent >= 0 {
-				r.hits.add(hitRailRow+strconv.Itoa(l.agent), railX, bodyTop+i, railWidth, 1)
+				r.hits.add(hitRailRow+strconv.Itoa(l.agent), railX, bodyTop+i, railW, 1)
 				// The disclosure sits at the row's guide column, painted after
 				// the row band so its 2 cells win the overlap (hits.pick takes
 				// the topmost rect).
@@ -2213,59 +2225,76 @@ func (r *runScreen) render() string {
 		}
 	}
 
-	pillY := len(rows)
-	if r.unread > 0 {
-		pillStyle := r.th.styleLead
-		if r.hoverID == hitPill {
-			pillStyle = pillStyle.Underline(true) // hover: foreground-only (§7)
-		}
-		rows = append(rows, pillStyle.Render(fmt.Sprintf("%*s", r.w, fmt.Sprintf("↓ %d new events  ⏎", r.unread))))
-		r.hits.add(hitPill, 0, pillY, r.w, 1)
-	} else {
-		rows = append(rows, "")
-	}
-
-	// The global view's thinking status: one compact row above the input box,
-	// every thinking agent at once. An agent chat carries its own tail inside
-	// the transcript instead, so the row sits blank there (layout is fixed).
-	thinking := ""
+	// Single merged status row above the prompt box: pending decision >
+	// autocomplete > thinking / filtered chat indicator on the left + unread
+	// jump pill on the right.
+	statusY := len(rows)
 	decisions := r.pendingDecisions()
+	if !r.replay {
+		r.acRefresh()
+	}
+	var statusLine string
 	switch {
 	case len(decisions) > 0 && !r.replay:
 		// A pending decision owns this row ahead of thinking status and the
 		// autocomplete strip: it is the one thing the run is blocked on.
-		thinking = decisionBannerLine(decisions[0], len(decisions), r.th, r.w)
-	case r.agentFilter == "":
-		// With the rail on screen every agent's spinner is already visible:
-		// the row only speaks when the rail is not there to say it.
-		if !r.railVisible() {
-			thinking = thinkingStatus(snap, r.th, now)
-		}
+		statusLine = decisionBannerLine(decisions[0], len(decisions), r.th, r.w)
+	case !r.replay && len(r.acItems) > 0:
+		statusLine = r.acRow()
 	default:
-		// A filtered chat carries its own activity line: the open agent's
-		// thinking time, so the operator sees it is alive without leaving the
-		// conversation.
-		thinking = agentThinking(snap, r.th, r.agentFilter, now)
-	}
-	// Suggestions take this same reserved row while the draft is a command:
-	// the row is always there, so showing them never pushes the chat.
-	if !r.replay {
-		r.acRefresh()
-		if len(decisions) == 0 && len(r.acItems) > 0 {
-			thinking = r.acRow()
+		var left string
+		switch {
+		case r.agentFilter != "":
+			left = r.th.dim.Render("← ") + agentStyle(r.th, agentKindOf(snap, r.agentFilter)).Render(r.agentFilter) + r.th.dim.Render(" · esc lead")
+			if !opt.Settled {
+				if t := agentThinking(snap, r.th, r.agentFilter, now); t != "" {
+					left += r.th.dim.Render(" · ") + t
+				}
+			}
+		case !r.railVisible() && !opt.Settled:
+			// With the rail on screen every agent's spinner is already visible:
+			// the row only speaks when the rail is not there to say it.
+			left = thinkingStatus(snap, r.th, now)
+		}
+		if r.unread > 0 {
+			pillStyle := r.th.styleLead
+			if r.hoverID == hitPill {
+				pillStyle = pillStyle.Underline(true) // hover: foreground-only (§7)
+			}
+			right := pillStyle.Render(fmt.Sprintf("↓ %d new events  ⏎", r.unread))
+			rightW := ansi.StringWidth(right)
+			if r.w <= rightW {
+				statusLine = ansi.Truncate(right, r.w, "…")
+				r.hits.add(hitPill, 0, statusY, r.w, 1)
+			} else {
+				maxLeft := max(r.w-rightW-2, 0)
+				if ansi.StringWidth(left) > maxLeft {
+					left = truncate(left, maxLeft)
+				}
+				gap := max(r.w-ansi.StringWidth(left)-rightW, 0)
+				statusLine = left + strings.Repeat(" ", gap) + right
+				r.hits.add(hitPill, r.w-rightW, statusY, rightW, 1)
+			}
+		} else {
+			statusLine = truncate(left, r.w)
 		}
 	}
-	rows = append(rows, truncate(thinking, r.w))
+	rows = append(rows, statusLine)
 
 	if r.replay {
 		rows = append(rows, r.th.dim.Render(truncate(r.replayHintLine(), r.w)))
 	} else {
-		box := r.th.box.Width(max(r.w-2, 16)).Render(r.ta.View())
+		boxW := max(r.w-2, 16)
+		box := r.th.box.Width(boxW).Render(r.ta.View())
 		boxLines := strings.Split(box, "\n")
+		titleText, titleSt := r.promptTitle(snap, decisions)
+		title := ansi.Truncate(titleText, max(boxW-6, 4), "…")
+		fill := max(boxW-5-ansi.StringWidth(title), 0)
+		boxLines[0] = r.th.border.Render("╭─ ") + titleSt.Render(title) + r.th.border.Render(" "+strings.Repeat("─", fill)+"╮")
 		boxTop := len(rows)
 		rows = append(rows, boxLines...)
 		// Box content starts after the border (1) and the padding (1) on each side.
-		r.hits.add(hitPrompt, 2, boxTop+1, max(r.w-2, 16)-4, max(len(boxLines)-2, 1))
+		r.hits.add(hitPrompt, 2, boxTop+1, boxW-4, max(len(boxLines)-2, 1))
 	}
 	if chips := r.chipsRow(); chips != "" {
 		rows = append(rows, chips)
@@ -2282,33 +2311,77 @@ func (r *runScreen) render() string {
 	return strings.Join(rows, "\n")
 }
 
-// tickerRow is the one status line under the header: the latest system message
-// — dim, single line — fading to the bare glyph after tickerFade. The glyph is
-// always there and always the drawer handle, so the row never jumps.
-//
-// ponytail: the fade needs a frame, and a dead/finished screen schedules none, so
-// there it keeps the last message until something else repaints. A live run ticks
-// anyway; a timer here would make every idle screen animate for 10s after its last
-// notice just to erase four words.
+// promptTitle picks the active target label embedded in the prompt box's top border.
+func (r *runScreen) promptTitle(snap Snapshot, decisions []PendingDecision) (string, lipgloss.Style) {
+	if len(decisions) > 0 {
+		return "⚠ decision", r.th.styleWarn.Bold(true)
+	}
+	if r.agentFilter != "" {
+		return displayName(r.agentFilter), agentStyle(r.th, agentKindOf(snap, r.agentFilter)).Bold(true)
+	}
+	return leadName(snap), r.th.styleLead.Bold(true)
+}
+
+// tickerRow is the integrated status + rule line directly under the header:
+// `⌁ <notice> ──────┬──────── ! log`, fading to `⌁ ──────────────┬──────── ! log`
+// after tickerFade. The `┬` aligns over the vertical rail divider when visible.
 func (r *runScreen) tickerRow(now time.Time) string {
 	hot := r.hoverID == hitTicker
-	glyph := r.th.dim.Render("⌁")
+	glyphSt := r.th.dim
+	logSt := r.th.dim
 	if hot {
-		glyph = r.th.dim.Underline(true).Render("⌁") // hover: foreground-only (§7)
+		glyphSt = glyphSt.Underline(true) // hover: foreground-only (§7)
+		logSt = logSt.Underline(true)
 	}
-	if len(r.sysFeed) == 0 || !now.Before(r.tickerAt.Add(tickerFade)) {
+	glyph := glyphSt.Render("⌁")
+	logBadge := logSt.Render("! log")
+	const logW = 6 // " ! log"
+
+	var notice string
+	var noticeSt lipgloss.Style
+	if len(r.sysFeed) > 0 && now.Before(r.tickerAt.Add(tickerFade)) {
+		last := r.sysFeed[len(r.sysFeed)-1]
+		notice = strings.Join(strings.Fields(last.Text), " ")
+		noticeSt = r.th.dim
+		if last.OK {
+			noticeSt = r.th.styleOK
+		}
+		if hot {
+			noticeSt = noticeSt.Underline(true)
+		}
+	}
+
+	if r.w < 12 {
+		if notice != "" {
+			return ansi.Truncate(glyph+" "+noticeSt.Render(notice), max(r.w, 1), "")
+		}
 		return glyph
 	}
-	last := r.sysFeed[len(r.sysFeed)-1]
-	text := strings.Join(strings.Fields(last.Text), " ")
-	st := r.th.dim
-	if last.OK {
-		st = r.th.styleOK
+
+	hasDiv := !r.railOverlay && r.w >= railMinScreen
+	if !hasDiv {
+		left := glyph + " "
+		if notice != "" {
+			maxNotice := max(r.w-2-logW-2, 4)
+			left += noticeSt.Render(truncate(notice, maxNotice)) + " "
+		}
+		fill := max(r.w-ansi.StringWidth(left)-logW, 0)
+		row := left + r.th.border.Render(strings.Repeat("─", fill)) + " " + logBadge
+		return ansi.Truncate(row, r.w, "")
 	}
-	if hot {
-		st = st.Underline(true)
+
+	divX := r.w - r.railW() - 2
+	left := glyph + " "
+	if notice != "" {
+		maxNotice := max(divX-4, 4)
+		left += noticeSt.Render(truncate(notice, maxNotice)) + " "
 	}
-	return glyph + st.Render(" "+truncate(text, max(r.w-4, 8)))
+	leftFill := max(divX-ansi.StringWidth(left), 0)
+	rightW := r.w - divX - 1
+	rightFill := max(rightW-logW, 0)
+	return left + r.th.border.Render(strings.Repeat("─", leftFill)) +
+		r.th.border.Render("┬") +
+		r.th.border.Render(strings.Repeat("─", rightFill)) + " " + logBadge
 }
 
 // feed is the one machinery feed: the snapshot's system rows, the screen's own
@@ -2345,43 +2418,56 @@ func (r *runScreen) trackTicker(feed []sysMsg, now time.Time) {
 	}
 }
 
-// decisionBannerLine formats the first pending decision for the reserved
-// status row above the prompt box: who/what/risk, the question, its options
-// (numbered so 1..9 can answer), and the active key hints — everything
-// REQUIRED #4 asks the banner to carry, in the one row the layout already
-// reserves for thinking status / autocomplete (least-invasive: no new region,
-// no layout() change, nothing else on screen moves).
+// decisionBannerLine formats the first pending decision for the merged status
+// row above the prompt box, pinning the key hints on the right so a long
+// question truncates before cutting off the response keys.
 func decisionBannerLine(d PendingDecision, total int, th theme, w int) string {
+	if w <= 0 {
+		return ""
+	}
 	who := d.Agent
 	if who == "" {
 		who = "lead"
 	}
-	var b strings.Builder
-	b.WriteString("⚠ ")
+	var left strings.Builder
+	left.WriteString("⚠ ")
+	var hint string
 	if len(d.Options) > 0 {
-		b.WriteString(who + " asks: " + d.Text)
+		left.WriteString(who + " asks: " + d.Text)
 		for i, o := range d.Options {
 			if i >= 9 {
 				break
 			}
-			fmt.Fprintf(&b, "  %d)%s", i+1, o)
+			fmt.Fprintf(&left, "  %d)%s", i+1, o)
 		}
-		b.WriteString("  · 1–9 answer")
+		hint = "· 1–9 answer"
 	} else {
-		b.WriteString(who)
+		left.WriteString(who)
 		// The question usually already names the tool and risk: say them once.
 		if d.Tool != "" && !strings.Contains(d.Text, d.Tool) {
-			b.WriteString("/" + d.Tool)
+			left.WriteString("/" + d.Tool)
 		}
 		if d.Risk != "" && !strings.Contains(d.Text, "("+d.Risk+")") {
-			b.WriteString(" (" + d.Risk + ")")
+			left.WriteString(" (" + d.Risk + ")")
 		}
-		b.WriteString(": " + d.Text + "  · y approve · n deny")
+		left.WriteString(": " + d.Text)
+		hint = "· y approve · n deny"
 	}
 	if total > 1 {
-		fmt.Fprintf(&b, " · +%d more", total-1)
+		hint += fmt.Sprintf(" · +%d more", total-1)
 	}
-	return th.styleLead.Render(truncate(b.String(), w))
+
+	hintW := ansi.StringWidth(hint)
+	if w <= hintW {
+		return th.styleWarn.Render(ansi.Truncate(hint, w, "…"))
+	}
+	maxLeft := max(w-hintW-2, 0)
+	body := left.String()
+	if ansi.StringWidth(body) > maxLeft {
+		body = ansi.Truncate(body, maxLeft, "…")
+	}
+	gap := max(w-ansi.StringWidth(body)-hintW, 0)
+	return th.styleWarn.Render(body) + strings.Repeat(" ", gap) + th.styleLead.Bold(true).Render(hint)
 }
 
 // selectRail points the rail selection at the named agent, so x acts on the
@@ -2474,6 +2560,7 @@ func (r *runScreen) opts(snap Snapshot, now time.Time) renderOpts {
 	return renderOpts{
 		ViewAgent:       r.agentFilter,
 		Width:           r.transcriptWidth(),
+		RailWidth:       r.railW(),
 		Expanded:        r.expanded,
 		Reveal:          r.revealKey,
 		RevealChars:     r.revealChars,
@@ -2501,7 +2588,7 @@ func (r *runScreen) transcriptWidth() int {
 		return r.w
 	}
 	if r.w >= railMinScreen {
-		return r.w - railWidth - 2
+		return r.w - r.railW() - 3
 	}
 	return r.w
 }

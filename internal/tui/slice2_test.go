@@ -77,30 +77,22 @@ func TestSystemLaneNeverRendersInChat(t *testing.T) {
 	}
 }
 
-// The ticker: one dim row directly under the header, latest system message only,
-// fading to the bare glyph after tickerFade — and the glyph is the drawer handle.
+// The integrated ticker rule: one row directly under the header combining the
+// latest system message (fading after tickerFade), the `┬` over the rail
+// divider, and the `! log` drawer handle.
 func TestStatusTickerShowsLatestAndFades(t *testing.T) {
 	r := systemRun(t)
 	r.skipReveal()
 	out := strings.Split(stripANSI(r.render()), "\n")
 
-	// The ticker is the row immediately above the rule, under the header block.
+	// Row 0 is the header; row 1 is the integrated ticker rule directly under it.
 	if !strings.Contains(out[0], "● live") {
 		t.Fatalf("row 0 is not the header: %q", out[0])
 	}
-	rule := -1
-	for i, l := range out {
-		if strings.HasPrefix(strings.TrimSpace(l), "───") {
-			rule = i
-			break
-		}
-	}
-	if rule < 2 {
-		t.Fatalf("no rule row in the frame:\n%s", strings.Join(out, "\n"))
-	}
-	ticker := out[rule-1]
-	if !strings.HasPrefix(strings.TrimSpace(ticker), "⌁") || !strings.Contains(ticker, "operator pause requested") {
-		t.Fatalf("ticker row = %q, want the latest system message", ticker)
+	ticker := out[1]
+	if !strings.HasPrefix(strings.TrimSpace(ticker), "⌁") || !strings.Contains(ticker, "operator pause requested") ||
+		!strings.Contains(ticker, "┬") || !strings.Contains(ticker, "! log") {
+		t.Fatalf("ticker rule row = %q, want ⌁ + latest notice + ┬ + ! log", ticker)
 	}
 	// Latest only: an earlier notice is not repeated on the ticker.
 	if strings.Contains(ticker, "sandbox: android image active") {
@@ -111,8 +103,10 @@ func TestStatusTickerShowsLatestAndFades(t *testing.T) {
 	if got := stripANSI(r.tickerRow(r.tickerAt.Add(tickerFade - time.Second))); !strings.Contains(got, "operator pause requested") {
 		t.Fatalf("ticker faded too early: %q", got)
 	}
-	if got := stripANSI(r.tickerRow(r.tickerAt.Add(tickerFade + time.Second))); got != "⌁" {
-		t.Fatalf("ticker after the fade = %q, want the bare glyph", got)
+	faded := stripANSI(r.tickerRow(r.tickerAt.Add(tickerFade + time.Second)))
+	if !strings.HasPrefix(faded, "⌁ ─") || strings.Contains(faded, "operator pause requested") ||
+		!strings.Contains(faded, "┬") || !strings.Contains(faded, "! log") {
+		t.Fatalf("ticker after the fade = %q, want bare glyph + rule + ┬ + ! log", faded)
 	}
 
 	// A newer system message re-arms it, and the row really is clickable.
@@ -122,10 +116,10 @@ func TestStatusTickerShowsLatestAndFades(t *testing.T) {
 		t.Fatalf("ticker did not take the newer message: %q", got)
 	}
 
-	// The hit rect sits on the ticker row: the one right above the rule.
+	// The hit rect sits on the integrated ticker rule row (row 1).
 	rect, ok := r.hits.find(hitTicker)
-	if !ok || rect.y != rule-1 || rect.w != r.w {
-		t.Fatalf("ticker rect = %+v ok=%v, want the row %d under the header", rect, ok, rule-1)
+	if !ok || rect.y != 1 || rect.w != r.w {
+		t.Fatalf("ticker rect = %+v ok=%v, want row 1 under the header", rect, ok)
 	}
 	r.Update(clickAt(rect.x+1, rect.y))
 	if !r.drawer.open {
@@ -395,8 +389,8 @@ func TestDensityToggle(t *testing.T) {
 	if head < 0 {
 		t.Fatalf("no assistant row:\n%s", stripANSI(r.render()))
 	}
-	if got := stripANSI(r.lineMeta[head].Text); got != "lead" {
-		t.Fatalf("compact header = %q, want just the agent name", got)
+	if got := stripANSI(r.lineMeta[head].Text); got != "◉ lead" {
+		t.Fatalf("compact header = %q, want glyph + agent name", got)
 	}
 
 	// The same fixture's tool row keeps its name and verdict, loses its clock.
@@ -442,8 +436,8 @@ func TestDensityToggle(t *testing.T) {
 	// sits under the block's agent header: a tool-only turn opens with the
 	// agent's name, the group row follows it.
 	lines := renderTranscript(grouped, newTheme(true), renderOpts{Width: 100, Compact: true})
-	if got := stripANSI(lines[0].Text); got != "lead" {
-		t.Fatalf("compact tool block header = %q, want the agent name", got)
+	if got := stripANSI(lines[0].Text); got != "◉ lead" {
+		t.Fatalf("compact tool block header = %q, want glyph + agent name", got)
 	}
 	row := lines[1]
 	if got := strings.TrimSpace(stripANSI(row.Text)); got != "▸" {

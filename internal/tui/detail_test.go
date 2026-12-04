@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"parrier/internal/events"
 )
@@ -34,7 +35,7 @@ func TestDetailMenuTabsScopesAndModalCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	leadMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailVulns, 0, false, 20, r.th, false)
+	leadMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailVulns, 0, false, 20, r.th, false, railWidth)
 	if got := len(detailItems(r.snapshot(), r.runDir, "", detailVulns)); got != 2 {
 		t.Fatalf("lead vulns=%d, want all findings", got)
 	}
@@ -75,7 +76,7 @@ func TestDetailTabBarIsHorizontalAndClickLands(t *testing.T) {
 	r.poll(true)
 
 	// The tab bar is ONE line: all three tabs side by side.
-	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, 20, r.th, false)
+	menu := renderDetailMenu(nil, r.snapshot(), r.runDir, r.agentFilter, r.detailTab, r.detailIndex, r.detailFocus, 20, r.th, false, railWidth)
 	if len(menu) == 0 || len(stripANSI(menu[0].text)) == 0 {
 		t.Fatal("tab bar did not render")
 	}
@@ -255,5 +256,46 @@ func TestDetailEnterOpensAndCopies(t *testing.T) {
 	r.detail.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter}, writeClipboard)
 	if copied == "" {
 		t.Fatal("enter inside the modal did not copy the context")
+	}
+}
+
+func TestDetailTabBarFitsAt34ColsAndPinsNowOnlyWhenScrolled(t *testing.T) {
+	r := runningFixture(t, 120, 34,
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewFinding(events.FindingRecorded{ID: "v1", Title: "XSS", Severity: "high", AgentName: "lead"}),
+	)
+	r.poll(true)
+	dir := filepath.Join(r.runDir, "workspace", ".todos")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	todos := `[{"id":"t0","content":"active step one","status":"in_progress","priority":"high"},` +
+		`{"id":"t1","content":"pending two","status":"pending","priority":"low"},` +
+		`{"id":"t2","content":"pending three","status":"pending","priority":"low"},` +
+		`{"id":"t3","content":"pending four","status":"pending","priority":"low"},` +
+		`{"id":"t4","content":"pending five","status":"pending","priority":"low"},` +
+		`{"id":"t5","content":"pending six","status":"pending","priority":"low"},` +
+		`{"id":"t6","content":"done seven","status":"done","priority":"low"}]`
+	if err := os.WriteFile(filepath.Join(dir, "lead.json"), []byte(todos), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	topMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 0, true, 7, r.th, false, 34)
+	bar := ansi.Strip(topMenu[0].text)
+	if bar != "findings 1  to-do 1/7  notes 0" {
+		t.Fatalf("34-col tab bar = %q, want unclipped 2-space tabs", bar)
+	}
+	for _, l := range topMenu {
+		if w := ansi.StringWidth(l.text); w > 34 {
+			t.Fatalf("34-col detail row exceeded width (%d): %q", w, ansi.Strip(l.text))
+		}
+	}
+	if strings.Contains(ansi.Strip(topMenu[2].text), "▶ now:") {
+		t.Fatalf("unscrolled menu must not duplicate active todo with ▶ now: %q", ansi.Strip(topMenu[2].text))
+	}
+
+	scrolledMenu := renderDetailMenu(nil, r.snapshot(), r.runDir, "", detailTodos, 5, true, 7, r.th, false, 34)
+	if !strings.Contains(ansi.Strip(scrolledMenu[2].text), "▶ now: active step one") {
+		t.Fatalf("scrolled menu must pin ▶ now: %q", ansi.Strip(scrolledMenu[2].text))
 	}
 }

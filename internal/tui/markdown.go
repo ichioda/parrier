@@ -32,10 +32,16 @@ func mdPtr[T any](v T) *T { return &v }
 // plain-text links, un-highlighted indented code blocks.
 func mdStyle(dark bool) gansi.StyleConfig {
 	s := styles.LightStyleConfig
+	inlineCodeColor := "130"
 	codeColor := "240"
+	linkColor := "242"
+	linkTextColor := "131"
 	if dark {
 		s = styles.DarkStyleConfig
+		inlineCodeColor = "223"
 		codeColor = "246"
+		linkColor = "246"
+		linkTextColor = "174"
 	}
 	s.Document = gansi.StyleBlock{}
 	s.Document.Margin = mdPtr(uint(0))
@@ -45,10 +51,15 @@ func mdStyle(dark bool) gansi.StyleConfig {
 		h.Bold = mdPtr(true)
 	}
 	s.Code.Prefix, s.Code.Suffix = "", ""
+	s.Code.BackgroundColor = nil
+	s.Code.Color = &inlineCodeColor
 	s.CodeBlock.Chroma = nil
 	s.CodeBlock.Theme = ""
+	s.CodeBlock.BackgroundColor = nil
 	s.CodeBlock.Color = &codeColor
 	s.CodeBlock.Margin = mdPtr(uint(2))
+	s.Link.Color = &linkColor
+	s.LinkText.Color = &linkTextColor
 	s.HorizontalRule.Format = "────"
 	return s
 }

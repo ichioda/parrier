@@ -414,7 +414,10 @@ func sevShort(sev string) string {
 // detailRow draws one item: a state mark (severity, status, author) and the
 // title. The selection caret only shows while the panel owns the keys, so a
 // highlighted row always means "enter opens this".
-func detailRow(tab detailTab, it detailItem, selected bool, th theme) string {
+func detailRow(tab detailTab, it detailItem, selected bool, th theme, railW int) string {
+	if railW <= 0 {
+		railW = railWidth
+	}
 	caret := "  "
 	if selected {
 		caret = th.selected.Render("› ")
@@ -451,7 +454,7 @@ func detailRow(tab detailTab, it detailItem, selected bool, th theme) string {
 	if selected && !(tab == detailTodos && it.Tag == "in_progress") {
 		titleSt = th.selected
 	}
-	room := max(railWidth-ansi.StringWidth(caret)-ansi.StringWidth(mark), 6)
+	room := max(railW-ansi.StringWidth(caret)-ansi.StringWidth(mark), 6)
 	return caret + mark + titleSt.Render(ansi.Truncate(it.Title, room, "…"))
 }
 
@@ -461,12 +464,15 @@ func detailRow(tab detailTab, it detailItem, selected bool, th theme) string {
 // Every line is inert rail chrome: agent/disc stay -1 so no menu row can
 // masquerade as a clickable agent row — the old zero-value bug painted
 // lead-row rects over the tabs, so clicking a tab opened the lead's chat.
-func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme, replay bool) []railLine {
+func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab detailTab, index int, focused bool, maxRows int, th theme, replay bool, railW int) []railLine {
+	if railW <= 0 {
+		railW = railWidth
+	}
 	var bar, rule strings.Builder
 	var segs []hitSeg
 	var items []detailItem
 	x := 0
-	const gap = "   "
+	const gap = "  "
 	for i, t := range detailTabs {
 		its := memo.items(snap, runDir, agent, t)
 		if t == tab {
@@ -476,7 +482,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 		w := lipgloss.Width(label)
 		if i > 0 {
 			bar.WriteString(gap)
-			rule.WriteString(th.dim.Render(strings.Repeat("─", len(gap))))
+			rule.WriteString(th.border.Render(strings.Repeat("─", len(gap))))
 			x += len(gap)
 		}
 		if t == tab {
@@ -484,27 +490,17 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			rule.WriteString(th.selected.Render(strings.Repeat("━", w)))
 		} else {
 			bar.WriteString(th.dim.Render(label))
-			rule.WriteString(th.dim.Render(strings.Repeat("─", w)))
+			rule.WriteString(th.border.Render(strings.Repeat("─", w)))
 		}
 		segs = append(segs, hitSeg{id: hitDetailTab + string(t), x: x, w: w})
 		x += w
 	}
-	if x < railWidth {
-		rule.WriteString(th.dim.Render(strings.Repeat("─", railWidth-x)))
+	if x < railW {
+		rule.WriteString(th.border.Render(strings.Repeat("─", railW-x)))
 	}
 	lines := []railLine{
-		{text: ansi.Truncate(bar.String(), railWidth, "…"), agent: -1, disc: -1, segs: segs},
-		{text: ansi.Truncate(rule.String(), railWidth, ""), agent: -1, disc: -1},
-	}
-	// A pinned "now" line: the first in-progress to-do (the plan sorts active
-	// first), so the active step is named even when the list scrolls past it.
-	if tab == detailTodos {
-		for _, it := range items {
-			if it.Tag == "in_progress" {
-				lines = append(lines, railLine{text: th.styleWarn.Render(ansi.Truncate("▶ now: "+it.Title, railWidth, "…")), agent: -1, disc: -1})
-				break
-			}
-		}
+		{text: ansi.Truncate(bar.String(), railW, "…"), agent: -1, disc: -1, segs: segs},
+		{text: ansi.Truncate(rule.String(), railW, ""), agent: -1, disc: -1},
 	}
 	if len(items) == 0 {
 		empty := map[detailTab]string{
@@ -514,16 +510,35 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 		}[tab]
 		return append(lines, railLine{text: th.dimItalic.Render("  " + empty), agent: -1, disc: -1})
 	}
+	nowIdx := -1
+	if tab == detailTodos {
+		for i, it := range items {
+			if it.Tag == "in_progress" {
+				nowIdx = i
+				break
+			}
+		}
+	}
 	index = max(0, min(index, len(items)-1))
 	visible := max(maxRows-len(lines)-1, 3) // the last row is the hint
 	start := 0
 	if index >= visible {
 		start = index - visible + 1
 	}
+	// Pin the active in-progress step only once it scrolls past the top so it
+	// is never printed twice in a row.
+	if nowIdx >= 0 && start > nowIdx {
+		lines = append(lines, railLine{
+			text:  th.styleWarn.Render(ansi.Truncate("▶ now: "+items[nowIdx].Title, railW, "…")),
+			agent: -1, disc: -1,
+		})
+		visible = max(maxRows-len(lines)-1, 3)
+		start = max(index-visible+1, nowIdx+1)
+	}
 	end := min(start+visible, len(items))
 	for i := start; i < end; i++ {
 		lines = append(lines, railLine{
-			text:  detailRow(tab, items[i], focused && i == index, th),
+			text:  detailRow(tab, items[i], focused && i == index, th, railW),
 			agent: -1, disc: -1, id: hitDetailItem + strconv.Itoa(i),
 		})
 	}
@@ -537,7 +552,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 	if more := len(items) - end; more > 0 {
 		hint = fmt.Sprintf("↓ %d more · ", more) + hint
 	}
-	return append(lines, railLine{text: th.dim.Render(ansi.Truncate("  "+hint, railWidth, "…")), agent: -1, disc: -1})
+	return append(lines, railLine{text: th.dim.Render(ansi.Truncate("  "+hint, railW, "…")), agent: -1, disc: -1})
 }
 
 func (r *runScreen) cycleDetailTab(delta int) {

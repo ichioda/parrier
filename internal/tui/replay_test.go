@@ -157,7 +157,7 @@ func TestReplayLaneParity(t *testing.T) {
 
 	// And the rail is really drawn on a replay, not just modelled.
 	out := stripANSI(replay.render())
-	if !strings.Contains(out, railGlyph+" lead · orchestrator") {
+	if !strings.Contains(out, railGlyph+" ◉ lead · orchestrator") {
 		t.Fatalf("the replay has no rail:%s%s", "\n", out)
 	}
 	// The pill and the prompt box stay out of a replay; the caret stays with the
