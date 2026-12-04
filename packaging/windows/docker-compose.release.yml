@@ -41,7 +41,7 @@ services:
     environment:
       PARRIER_PROXY_UPSTREAM: unix:///var/run/docker.sock
       PARRIER_PROXY_LISTEN: ":2375"
-      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-ichioda/parrier-sandbox:0.1.3},parrier-sandbox:local,parrier-lab:local
+      PARRIER_PROXY_SANDBOX_IMAGES: ${PARRIER_SANDBOX_IMAGE:-ichioda/parrier-sandbox:0.1.4},parrier-sandbox:local,parrier-lab:local
       PARRIER_PROXY_SANDBOX_NETWORK: parrier-sandbox-egress
       PARRIER_PROXY_CAP_ADD: ${PARRIER_SANDBOX_CAP_ADD:-NET_RAW,DAC_OVERRIDE}
       PARRIER_PROXY_RUNS_ROOT: ${PARRIER_HOST_RUNS_DIR:?run Run-Parrier.ps1}
