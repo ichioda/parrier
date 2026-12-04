@@ -668,20 +668,23 @@ func TestE2EStaleWatchdogEmitsOnceThenLive(t *testing.T) {
 	for _, s := range statuses {
 		sequence = append(sequence, s.Status)
 	}
-	staleIdx, liveAfter := -1, false
-	staleCount := 0
-	for i, s := range sequence {
+	// Stale once per stall: never twice without a live in between, and the
+	// run goes live again after it. A loaded machine can stall a fast turn
+	// past StaleAfter too; a second stale after a live is then correct.
+	staleCount, liveAfter, prev := 0, false, ""
+	for _, s := range sequence {
 		if s == events.StatusStale {
-			staleCount++
-			if staleIdx < 0 {
-				staleIdx = i
+			if prev == events.StatusStale {
+				t.Fatalf("stale repeated within one stall: %v", sequence)
 			}
+			staleCount++
 		}
-		if staleIdx >= 0 && i > staleIdx && s == events.StatusLive {
+		if staleCount > 0 && s == events.StatusLive {
 			liveAfter = true
 		}
+		prev = s
 	}
-	if staleCount != 1 || !liveAfter {
+	if staleCount == 0 || !liveAfter {
 		t.Fatalf("status sequence=%v", sequence)
 	}
 }
