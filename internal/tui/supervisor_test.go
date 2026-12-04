@@ -50,7 +50,11 @@ func fakeChildMain(dir string) int {
 		env[k] = os.Getenv(k)
 	}
 	dump, _ := json.Marshal(map[string]any{"args": argv, "env": env})
-	_ = os.WriteFile(filepath.Join(dir, "child.json"), dump, 0o644)
+	// Write then rename: readers poll for child.json and must never see it
+	// half-written (CI caught "unexpected end of JSON input").
+	tmp := filepath.Join(dir, "child.json.tmp")
+	_ = os.WriteFile(tmp, dump, 0o644)
+	_ = os.Rename(tmp, filepath.Join(dir, "child.json"))
 
 	runName := argValue(argv, "--run-name")
 	if runName == "" {
