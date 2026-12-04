@@ -8,7 +8,7 @@
 #
 # Build (multi-arch via buildx):
 #   docker buildx build -f containers/Dockerfile.sandbox \
-#     --platform linux/amd64,linux/arm64 -t <ns>/parrier-sandbox:0.1.2 .
+#     --platform linux/amd64,linux/arm64 -t <ns>/parrier-sandbox:0.1.3 .
 #
 # The build runs each tool's --version at the end, so a missing or broken
 # binary fails the build instead of an engagement.

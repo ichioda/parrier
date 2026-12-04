@@ -4,8 +4,7 @@
 #   curl -fsSL https://parrier.udp.re/install | sh
 #
 # On macOS it also finds and starts Docker Desktop or OrbStack, adds the
-# launcher to ~/.zprofile (zsh) or ~/.bash_profile, and notes that the amd64
-# images run emulated on Apple Silicon.
+# launcher to ~/.zprofile (zsh) or ~/.bash_profile.
 #
 # It installs no source and compiles nothing: it writes a docker-compose file
 # and a launcher under ~/.parrier and pulls the published images. Parrier and
@@ -25,7 +24,7 @@ set -eu
 # --- pinned release ----------------------------------------------------------
 # Bump these to ship a new version. NAMESPACE is the Docker Hub account the
 # images live under; it matches sandbox.RegistryNamespace in the Go source.
-VERSION="${PARRIER_VERSION:-0.1.2}"
+VERSION="${PARRIER_VERSION:-0.1.3}"
 NAMESPACE="${PARRIER_NAMESPACE:-ichioda}"
 REGISTRY="${PARRIER_REGISTRY:-docker.io/${NAMESPACE}}"
 HOME_DIR="${PARRIER_HOME:-${HOME}/.parrier}"
@@ -126,13 +125,11 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable. Start Do
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required (the 'docker compose' subcommand). Update Docker."
 step "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null) ready"
 
-# The published images are linux/amd64 only. Pin pulls to that platform so
-# Docker does not warn about the mismatch on arm64 hosts.
-export DOCKER_DEFAULT_PLATFORM=linux/amd64
-if [ "$OS" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
-    note "Apple Silicon: the images run emulated (amd64)."
-    note "Docker Desktop → Settings → General → \"Use Rosetta\" makes them much faster."
-fi
+# The images are published for linux/amd64 and linux/arm64; Docker pulls the
+# host's own. Launchers up to 0.1.2 exported DOCKER_DEFAULT_PLATFORM=linux/amd64
+# and `parrier update` runs this script from one, so drop it: otherwise an
+# Apple Silicon host keeps pulling the emulated images.
+unset DOCKER_DEFAULT_PLATFORM
 
 # --- write config + launcher -------------------------------------------------
 mkdir -p "${HOME_DIR}/bin" "${HOME_DIR}/runs" "${HOME_DIR}/targets" "${HOME_DIR}/config"
@@ -253,8 +250,6 @@ export PATH
 compose="$root/docker-compose.yml"
 
 export PARRIER_HOST_RUNS_DIR="${PARRIER_HOST_RUNS_DIR:-$root/runs}"
-# The images are linux/amd64 only; saying so keeps arm64 hosts from warning.
-export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}"
 export PARRIER_HOST_TARGETS_DIR="${PARRIER_HOST_TARGETS_DIR:-$root/targets}"
 mkdir -p "$PARRIER_HOST_RUNS_DIR" "$PARRIER_HOST_TARGETS_DIR"
 
