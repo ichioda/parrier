@@ -47,6 +47,8 @@ const (
 	// caidoSidecarCommandTimeout bounds one docker invocation so a wedged daemon
 	// cannot stall the start-of-run pre-flight.
 	caidoSidecarCommandTimeout = 30 * time.Second
+	// caidoSidecarPullTimeout bounds a first pull of the ~3 GB sandbox image.
+	caidoSidecarPullTimeout = 20 * time.Minute
 	// caidoSidecarProbeTimeout bounds one CA probe.
 	caidoSidecarProbeTimeout = 10 * time.Second
 	// maxCaidoSidecarDetail caps a docker error quoted into a notice.
@@ -94,6 +96,10 @@ type caidoSidecarConfig struct {
 	// Docker runs one docker argv (without the "docker" program) and returns its
 	// combined output.
 	Docker func(ctx context.Context, args ...string) (string, error)
+	// Pull makes the image local before the bounded start. Nil skips it;
+	// production (Docker nil) sets dockerPullIfMissing, because an implicit pull
+	// inside `docker run` outlasts caidoSidecarCommandTimeout and gets killed.
+	Pull func(ctx context.Context, image string) error
 	// Probe reports whether the CA endpoint answers yet.
 	Probe func(ctx context.Context, url string) error
 	// Bootstrap readies the started Caido to proxy (project + token). Nil skips
@@ -115,6 +121,14 @@ func ensureCaidoSidecar(ctx context.Context, cfg caidoSidecarConfig) (*caidoSide
 	}
 	if cfg.Docker == nil {
 		cfg.Docker = dockerRunner
+		if cfg.Pull == nil {
+			cfg.Pull = dockerPullIfMissing
+		}
+	}
+	if cfg.Pull != nil {
+		if err := cfg.Pull(ctx, image); err != nil {
+			return nil, fmt.Errorf("caido sidecar image: %w", err)
+		}
 	}
 	if cfg.Probe == nil {
 		cfg.Probe = caidoCAProbe
@@ -375,6 +389,22 @@ func dockerRunner(ctx context.Context, args ...string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// dockerPullIfMissing pulls image unless it is already local. The installer
+// pulls the sandbox image, but a dev build, a prune or a new release can leave
+// it missing at run start.
+func dockerPullIfMissing(ctx context.Context, image string) error {
+	if _, err := dockerRunner(ctx, "image", "inspect", image); err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, caidoSidecarPullTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "pull", "-q", image).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker pull %s: %w%s", image, err, caidoSidecarDetail(strings.TrimSpace(string(out))))
+	}
+	return nil
 }
 
 // androidProxyPreflight starts the per-run Caido when the operator named no

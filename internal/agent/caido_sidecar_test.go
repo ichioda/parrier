@@ -331,3 +331,42 @@ func TestAndroidPreflightReportRetryRetriesThenReportsLastFailure(t *testing.T) 
 		t.Fatalf("recovery case: calls=%d report=%+v", calls, report)
 	}
 }
+
+// The image is made local before the bounded `docker run`: an implicit pull
+// of the sandbox image outlasts the per-command timeout and was killed. A
+// failed pull stops the start before any container is created.
+func TestEnsureCaidoSidecarPullsBeforeRun(t *testing.T) {
+	var order []string
+	cfg := caidoSidecarConfig{
+		RunName: "run-p", Image: androidSandboxImage, Port: 48082,
+		Pull: func(_ context.Context, image string) error {
+			order = append(order, "pull "+image)
+			return nil
+		},
+		Docker: func(_ context.Context, args ...string) (string, error) {
+			order = append(order, args[0])
+			return "", nil
+		},
+		Probe: func(context.Context, string) error { return nil },
+		Poll:  time.Millisecond,
+	}
+	if _, err := ensureCaidoSidecar(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(order) == 0 || order[0] != "pull "+androidSandboxImage {
+		t.Fatalf("order=%v want the pull first", order)
+	}
+
+	ran := false
+	cfg.Pull = func(context.Context, string) error { return errors.New("manifest unknown") }
+	cfg.Docker = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "run" {
+			ran = true
+		}
+		return "", nil
+	}
+	_, err := ensureCaidoSidecar(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "manifest unknown") || ran {
+		t.Fatalf("err=%v ran=%v want the pull error and no docker run", err, ran)
+	}
+}
