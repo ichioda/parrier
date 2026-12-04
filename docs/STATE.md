@@ -4,7 +4,7 @@ The single page that says where Parrier is right now. Keep it true in the same
 change that makes it false ([rules](../CONTRIBUTING.md#5-keep-the-state-true)).
 `go test ./internal/repostate` checks the parts a machine can check.
 
-**Release:** 0.1.1 (2026-12-03) · alpha · images under `ichioda/` on Docker Hub
+**Release:** 0.1.2 (2026-12-04) · alpha · images under `ichioda/` on Docker Hub
 **Gate:** `make check` green on `main` as of 2026-12-03
 
 ## In flight
@@ -28,6 +28,9 @@ None. The chat control spec is done (see Decisions).
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-04: release images build in `.github/workflows/release.yml` on a
+  `vX.Y.Z` tag, on a native amd64 runner. Emulated amd64 builds on Apple Silicon
+  fail the image self-checks (Rosetta cannot run Frida; QEMU crashes Go binaries).
 - 2026-12-03: `go.mod` pins `toolchain go1.27.4`: CI runs `GOTOOLCHAIN=local`
   with the version setup-go reads from `go.mod`, and Go 1.27.0's standard library
   carried 13 of the 16 govulncheck findings (the other 3 were module bumps).
