@@ -96,9 +96,10 @@ case "$OS" in
 esac
 
 if [ "$OS" = Darwin ]; then
-    # Docker Desktop and OrbStack put the CLI here even when it is not on PATH yet.
+    # Docker Desktop and OrbStack put the CLI and its credential helpers here,
+    # and only login shells have them on PATH. The launcher repeats this.
     for d in /usr/local/bin /opt/homebrew/bin "$HOME/.docker/bin" "$HOME/.orbstack/bin"; do
-        [ -x "$d/docker" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+        if [ -d "$d" ]; then case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; fi
     done
     have docker || die "Docker is not installed. Install Docker Desktop (docker.com), OrbStack (orbstack.dev) or Colima (brew install colima docker docker-compose), then re-run."
     # A stopped Docker app is started and waited for (up to 120 s).
@@ -240,6 +241,15 @@ cat > "${HOME_DIR}/bin/parrier" <<'LAUNCH'
 # engine in its container. Installed by parrier.udp.re/install.
 set -eu
 root="${PARRIER_HOME:-$HOME/.parrier}"
+
+# Docker Desktop and OrbStack install the CLI and its credential helpers here,
+# but only login shells get them on PATH. Without the helper that
+# ~/.docker/config.json names ("credsStore"), even public pulls fail with
+# "docker-credential-desktop: executable file not found".
+for d in /usr/local/bin /opt/homebrew/bin "$HOME/.docker/bin" "$HOME/.orbstack/bin"; do
+    if [ -d "$d" ]; then case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; fi
+done
+export PATH
 compose="$root/docker-compose.yml"
 
 export PARRIER_HOST_RUNS_DIR="${PARRIER_HOST_RUNS_DIR:-$root/runs}"
