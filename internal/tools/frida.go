@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -151,7 +153,7 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(pkg) == "" {
 				return "", fmt.Errorf("package is required")
 			}
-			script, err := composeFridaScriptWithModes(in.Modes, in.Script)
+			script, err := lintAndPrepareFridaScript(in.Modes, in.Script)
 			if err != nil {
 				return "", err
 			}
@@ -176,7 +178,7 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("attach target is required")
 			}
-			script, err := composeFridaScriptWithModes(in.Modes, in.Script)
+			script, err := lintAndPrepareFridaScript(in.Modes, in.Script)
 			if err != nil {
 				return "", err
 			}
@@ -334,7 +336,12 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []tool.InvokableTool{ensureTool, spawnTool, attachTool, enumerateTool, scriptTool, appsTool, procsTool}, nil
+	frodoTools, err := newFrodoTools(defaultFrodoManager)
+	if err != nil {
+		return nil, err
+	}
+	out := []tool.InvokableTool{ensureTool, spawnTool, attachTool, enumerateTool, scriptTool, appsTool, procsTool}
+	return append(out, frodoTools...), nil
 }
 
 // fridaEnumerateScript returns the canned, self-contained script for one
@@ -428,6 +435,132 @@ Java.perform(function () {
 }
 
 const fridaJavaImport = "import Java from 'frida-java-bridge';"
+
+var (
+	fridaJavaRefRe     = regexp.MustCompile(`\bJava\.(perform|use|choose|enumerate\w*|cast|array|registerClass|available|vm)\b`)
+	fridaJavaImportRe  = regexp.MustCompile(`(?m)\bimport\b[^;\n]*['"]frida-java-bridge['"]`)
+	fridaBacktraceRe   = regexp.MustCompile(`\bBacktrace\s*\.\s*(ACCURATE|FUZZY)\b`)
+	fridaLibcDlopenRe  = regexp.MustCompile(`(?:\blibc\s*(?:\?\s*)?\.\s*(?:find|get)ExportByName|(?:get|find)ModuleByName\s*\(\s*["']libc(?:\.so)?["']\s*\)\s*(?:\?\s*)?\.\s*(?:find|get)ExportByName)\s*\(\s*["']android_dlopen_ext["']\s*\)`)
+	fridaNewNativeCBRe = regexp.MustCompile(`\bnew\s+NativeCallback\s*\(`)
+	fridaThisContextRe = regexp.MustCompile(`\bthis\s*\.\s*context\b`)
+)
+
+// lintAndPrepareFridaScript performs 0ms pre-flight Frida 17 checks on a custom
+// JS script (auto-injecting the frida-java-bridge ESM import when Java.* is
+// used, and rejecting common Frida 17/NativeCallback pitfalls) before composing
+// any requested canned prelude modes.
+func lintAndPrepareFridaScript(modes, script string) (string, error) {
+	cleaned := stripFridaJSComments(script)
+	if fridaBacktraceRe.MatchString(cleaned) {
+		return "", errors.New("Frida JS lint error: use Backtracer.ACCURATE / Backtracer.FUZZY (not Backtrace.*). Check frida_api_doc('Backtracer') if unsure.")
+	}
+	if fridaLibcDlopenRe.MatchString(cleaned) {
+		return "", errors.New("Frida JS lint error: android_dlopen_ext is exported by libdl.so (or Module.findGlobalExportByName('android_dlopen_ext')), not libc.so.")
+	}
+	if hasThisContextInNativeCallback(cleaned) {
+		return "", errors.New("Frida JS lint error: NativeCallback has no this.context (and typed 'int' args are JS numbers, not NativePointers). Use Interceptor.attach for backtraces/this.context, or check frida_api_doc('NativeCallback').")
+	}
+	if fridaJavaRefRe.MatchString(cleaned) && !fridaJavaImportRe.MatchString(cleaned) {
+		script = fridaJavaImport + "\n" + script
+	}
+	return composeFridaScriptWithModes(modes, script)
+}
+
+func stripFridaJSComments(src string) string {
+	out := []byte(src)
+	n := len(out)
+	var quote byte
+	for i := 0; i < n; i++ {
+		c := out[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '/':
+			if i+1 < n && out[i+1] == '/' {
+				out[i] = ' '
+				out[i+1] = ' '
+				for i += 2; i < n && out[i] != '\n'; i++ {
+					out[i] = ' '
+				}
+			} else if i+1 < n && out[i+1] == '*' {
+				out[i] = ' '
+				out[i+1] = ' '
+				for i += 2; i < n; i++ {
+					if out[i] == '*' && i+1 < n && out[i+1] == '/' {
+						out[i] = ' '
+						out[i+1] = ' '
+						i++
+						break
+					}
+					if out[i] != '\n' {
+						out[i] = ' '
+					}
+				}
+			}
+		}
+	}
+	return string(out)
+}
+
+func hasThisContextInNativeCallback(cleaned string) bool {
+	locs := fridaNewNativeCBRe.FindAllStringIndex(cleaned, -1)
+	for _, loc := range locs {
+		parenDepth := 1
+		braceDepth := 0
+		var quote byte
+		var body strings.Builder
+		for i := loc[1]; i < len(cleaned) && parenDepth > 0; i++ {
+			c := cleaned[i]
+			if quote != 0 {
+				if c == '\\' {
+					i++
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch c {
+			case '\'', '"', '`':
+				quote = c
+				body.WriteByte(' ')
+			case '(':
+				parenDepth++
+				body.WriteByte(c)
+			case ')':
+				parenDepth--
+				if parenDepth > 0 {
+					body.WriteByte(c)
+				}
+			case '{':
+				braceDepth++
+				body.WriteByte(c)
+			case '}':
+				if braceDepth > 0 {
+					braceDepth--
+				}
+				body.WriteByte(c)
+			default:
+				body.WriteByte(c)
+			}
+		}
+		if fridaThisContextRe.MatchString(body.String()) {
+			return true
+		}
+	}
+	return false
+}
 
 // parseFridaModes splits a comma-separated mode list, normalizes case/whitespace,
 // drops empty segments, and deduplicates while preserving order.

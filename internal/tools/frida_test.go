@@ -14,8 +14,8 @@ func TestNewFridaToolsDisabledAndEnabled(t *testing.T) {
 		t.Fatalf("disabled tools=%v err=%v", off, err)
 	}
 	on, err := newFridaTools(FridaConfig{Enabled: true, Package: "owasp.mstg.uncrackable1"})
-	if err != nil || len(on) != 7 {
-		t.Fatalf("enabled tools=%v err=%v", on, err)
+	if err != nil || len(on) != 10 {
+		t.Fatalf("enabled tools=%d err=%v", len(on), err)
 	}
 }
 

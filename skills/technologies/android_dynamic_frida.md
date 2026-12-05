@@ -6,7 +6,7 @@ triggers: "android://, frida, hook java, uncrackable, crackme, ssl unpinning, fr
 
 # Dynamic Android Instrumentation (frida)
 
-An `android://<package>` target is an app on an attached device or emulator. Instrument it through Parrier's host-side Frida tools (`ensure_frida`, `frida_list_apps`, `frida_list_procs`, `frida_enumerate`, `frida_script`, `frida_spawn_hook`, `frida_attach`, `pull_apk`, `hermes_decompile`) — never shell out to a `frida` REPL.
+An `android://<package>` target is an app on an attached device or emulator. Instrument it through Parrier's host-side Frida tools (`ensure_frida`, `frida_list_apps`, `frida_list_procs`, `frida_enumerate`, `frida_script`, `frida_spawn_hook`, `frida_attach`, `frida_search`, `frida_api_doc`, `frida_get_script`, `pull_apk`, `hermes_decompile`) — never shell out to a `frida` REPL.
 
 ## The tools
 
@@ -25,14 +25,15 @@ An `android://<package>` target is an app on an attached device or emulator. Ins
   - `webview`: hooks `WebView` `loadUrl`, `addJavascriptInterface`, `evaluateJavascript`, `WebSettings`, and `shouldOverrideUrlLoading`.
   - `ipc`: traces `Activity.startActivity`, broadcasts, services, `Intent.parseUri`, and `ContentResolver` calls.
 - `frida_enumerate(pattern, kind=classes|methods|modules, target, spawn)`: list loaded classes, `class!method` globs, or `.so` modules (with exports when `pattern` matches a module).
-- `frida_spawn_hook(package, script, timeout)` / `frida_attach(target, script, timeout)`: run custom JS (8s default, 120s max) and collect `send()` output.
+- `frida_spawn_hook(package, modes, script, timeout)` / `frida_attach(target, modes, script, timeout)`: run custom JS (8s default, 60s max) and collect `send()` output. Pass `modes="bypass"` or `modes="bypass,unpin"` to prepend Parrier's canned anti-root/anti-Frida/unpin prelude before your custom script in one session.
+- `frida_search(query, category, platform, source, limit)` / `frida_api_doc(name, limit)` / `frida_get_script(id)`: run locally via the bundled `frodo` MCP server (offline, sub-millisecond — no external network). Use them to search CodeShare/GitHub/doc hooks, fetch full script bodies by ID, and verify exact Frida 17 API signatures before writing custom hooks.
 - `pull_apk(package, device)`: `adb pull` base and split APKs into `apk/<pkg>/` with sha256 hashes; marks base APK `primary`.
 
 On the lab image, `exec_command` exposes `adb` and `frida` CLI pointed at the host's adb server (`adb shell input`, `uiautomator dump`, `logcat`, `am start`). **Never run `adb kill-server`, `adb start-server`, or `adb -a`** — that server belongs to the host. Do not `apt`/`pip` install inside `exec_command` (locked apt, 64M `/tmp`).
 
 ## 0. Session protocol (Frida 17 rules)
 
-Each `frida_*` call is an isolated bounded window (8s default, 120s max). State from prior calls does not persist.
+Each `frida_*` call is an isolated bounded window (8s default, 60s max). State from prior calls does not persist.
 
 - **Self-contained scripts**: re-include helpers (`hex`, etc.) in every call; return findings via `send(payload)` (`messages[].payload`); check `script_errors` for exceptions.
 - **No user taps during window**: poll for live instances via `setInterval` + `Java.choose` and invoke target methods from JS, or hook startup paths (`spawn=true`).
@@ -40,7 +41,15 @@ Each `frida_*` call is an isolated bounded window (8s default, 120s max). State 
   ```js
   import Java from 'frida-java-bridge';   // top-level, alone on its line
   ```
-- **Frida 17 native lookups**: `Module.findExportByName` is removed. Always use `Process.getModuleByName("libc.so").getExportByName("strcmp")` (or `Process.findModuleByName(...)?.findExportByName(...)`).
+- **Frida 17 native lookups**: `Module.findExportByName` is removed. Always use `Process.getModuleByName("libc.so").getExportByName("strcmp")`, `Process.findModuleByName(...)?.findExportByName(...)`, or `Module.findGlobalExportByName(...)`.
+
+### Frida 17 JS rules
+
+- **Verify APIs first**: call `frida_api_doc(name)` before guessing unfamiliar Frida 17 methods or signatures.
+- **`android_dlopen_ext` lives in `libdl.so`**: resolve with `Module.findGlobalExportByName("android_dlopen_ext")` or `Process.findModuleByName("libdl.so")?.findExportByName("android_dlopen_ext")` — never `libc.so`.
+- **`Backtracer` spelling**: use `Backtracer.ACCURATE` / `Backtracer.FUZZY` (not `Backtrace.*`).
+- **`NativeCallback` constraints**: callbacks have **no** `this.context`, and typed `'int'`/`'long'` arguments arrive as JS numbers (not `NativePointer`). Use `Interceptor.attach` when you need `this.context` or backtraces.
+- **Filter noisy `libc.so` hooks (`memcmp`/`strcmp`)**: check that `this.returnAddress` falls inside the target `.so` (`mod.base`..`mod.base.add(mod.size)`), and for `memcmp` also filter `args[2].toInt32()` length so unrelated system calls do not flood messages.
 
 ### Branching on `error_class`
 
@@ -102,8 +111,8 @@ try {
   if (ptrace) {
     Interceptor.replace(ptrace, new NativeCallback(function () { return 0; }, "long", ["int", "int", "pointer", "pointer"]));
   }
-  var linker = Process.findModuleByName("linker64") || Process.findModuleByName("linker");
-  var dlopenExt = libc.findExportByName("android_dlopen_ext") || (linker && linker.findExportByName("android_dlopen_ext"));
+  var libdl = Process.findModuleByName("libdl.so");
+  var dlopenExt = Module.findGlobalExportByName("android_dlopen_ext") || (libdl && libdl.findExportByName("android_dlopen_ext"));
   if (dlopenExt) {
     Interceptor.attach(dlopenExt, {
       onEnter: function (args) {
@@ -198,8 +207,11 @@ Java.perform(function () {
 import Java from 'frida-java-bridge';
 Java.perform(function () {
   var mod = Process.getModuleByName("libuncrackable2.so"); // from frida_enumerate(kind="modules")
-  Interceptor.attach(mod.getExportByName("strcmp"), {
+  var start = mod.base, end = mod.base.add(mod.size);
+  var strcmp = Process.getModuleByName("libc.so").getExportByName("strcmp");
+  Interceptor.attach(strcmp, {
     onEnter: function (args) {
+      if (this.returnAddress.compare(start) < 0 || this.returnAddress.compare(end) >= 0) return;
       try { send({hook: "strcmp", a: args[0].readUtf8String(), b: args[1].readUtf8String()}); } catch (e) {}
     }
   });
