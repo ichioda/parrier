@@ -31,24 +31,24 @@ func TestStopWhenDoneBorderStates(t *testing.T) {
 		check := func(name, want string) {
 			t.Helper()
 			top, bottom := borderLines(m)
-			if !strings.Contains(bottom, want) || !strings.HasPrefix(bottom, "╰─ ") || !strings.HasSuffix(bottom, "╯") {
+			if !strings.Contains(bottom, want) || !strings.HasPrefix(bottom, "└─ ") || !strings.HasSuffix(bottom, "┘") {
 				t.Fatalf("w=%d %s: bottom = %q, want it to contain %q", w, name, bottom, want)
 			}
 			if lipgloss.Width(bottom) != lipgloss.Width(top) || lipgloss.Width(bottom) != m.contentW {
 				t.Fatalf("w=%d %s: bottom width %d, top %d, box %d", w, name, lipgloss.Width(bottom), lipgloss.Width(top), m.contentW)
 			}
 		}
-		check("off", "☐ stop when done")
+		check("off", "[ ] stop when done")
 		m.ta.SetValue("find SQL injection")
 		m.setStopWhenDone(true)
-		check("on", "☑ stop when done")
+		check("on", "[x] stop when done")
 		if _, b := borderLines(m); strings.Contains(b, "write a task") {
 			t.Fatalf("w=%d: hint shown with a task: %q", w, b)
 		}
 		m.ta.SetValue("")
-		check("on, no task", "☑ stop when done")
+		check("on, no task", "[x] stop when done")
 		if w >= 80 {
-			check("hint", "☑ stop when done · write a task above")
+			check("hint", "[x] stop when done · write a task above")
 		}
 	}
 }
@@ -63,7 +63,7 @@ func TestStopWhenDoneClickToggles(t *testing.T) {
 	}
 	// The rect sits on the drawn cells.
 	row := []rune(strings.Split(stripANSI(m.render()), "\n")[r.y])
-	if got := string(row[r.x : r.x+r.w]); got != "☐ stop when done" {
+	if got := string(row[r.x : r.x+r.w]); got != "[ ] stop when done" {
 		t.Fatalf("rect covers %q", got)
 	}
 	m.Update(clickAt(r.x, r.y))

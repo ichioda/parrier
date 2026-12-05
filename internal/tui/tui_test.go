@@ -368,7 +368,7 @@ func TestContextStripStates(t *testing.T) {
 	out := stripANSI(m.render())
 	for _, want := range []string{
 		"target: none",
-		"env·test/model",
+		"test/model",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("strip missing %q:\n%s", want, out)
@@ -754,8 +754,8 @@ func TestWelcomePromptBoxWrapsAndGrows(t *testing.T) {
 	for _, h := range []int{30, 40} {
 		m := newModel(t.TempDir())
 		m.Update(tea.WindowSizeMsg{Width: 120, Height: h})
-		if got := m.ta.Height(); got != 1 {
-			t.Fatalf("%d rows: empty draft box = %d rows, want 1", h, got)
+		if got := m.ta.Height(); got != welcomePromptMinRows {
+			t.Fatalf("%d rows: empty draft box = %d rows, want %d", h, got, welcomePromptMinRows)
 		}
 
 		// The console's own paste path must recompute the height.
@@ -780,13 +780,13 @@ func TestWelcomePromptBoxWrapsAndGrows(t *testing.T) {
 			t.Fatalf("%d rows: instructional footer must stay hidden:\n%s", h, out)
 		}
 
-		// Shrinking the draft shrinks the box back: no fixed height anywhere.
+		// Shrinking the draft shrinks the box back to its minimum.
 		m.ta.SetValue("short")
-		if got := m.ta.Height(); got != 1 {
-			t.Fatalf("%d rows: shrunk box = %d rows, want 1", h, got)
+		if got := m.ta.Height(); got != welcomePromptMinRows {
+			t.Fatalf("%d rows: shrunk box = %d rows, want %d", h, got, welcomePromptMinRows)
 		}
-		if got := lipgloss.Height(m.promptBox()); got != 3 {
-			t.Fatalf("%d rows: shrunk frame = %d rows, want 3", h, got)
+		if got := lipgloss.Height(m.promptBox()); got != welcomePromptMinRows+2 {
+			t.Fatalf("%d rows: shrunk frame = %d rows, want %d", h, got, welcomePromptMinRows+2)
 		}
 	}
 }

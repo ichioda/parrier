@@ -1,6 +1,7 @@
 package tui
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestWelcomeConfigurationOrderAndStyling(t *testing.T) {
 		t.Fatalf("configuration still uses decorative glyphs:\n%s", out)
 	}
 	// The target is the box's title: it sits on the box's top border.
-	boxAt := strings.Index(out, "╭─ target:")
+	boxAt := strings.Index(out, "┌─ target:")
 	targetAt := boxAt
 	// The summary is one line under the box, then settings ›.
 	summaryAt := strings.Index(out, "deep")
@@ -24,7 +25,7 @@ func TestWelcomeConfigurationOrderAndStyling(t *testing.T) {
 	if boxAt < 0 || summaryAt < 0 || feedbackAt < 0 || !(targetAt <= boxAt && boxAt < summaryAt && summaryAt < feedbackAt) {
 		t.Fatalf("wrong hierarchy:\n%s", out)
 	}
-	for _, once := range []string{"deep", "settings ›", "Lead Provider"} {
+	for _, once := range []string{"deep", "settings ›", "lead-x"} {
 		if strings.Count(out, once) != 1 {
 			t.Fatalf("%q is duplicated or missing:\n%s", once, out)
 		}
@@ -49,5 +50,27 @@ func TestWelcomeEnterAdoptsBareTarget(t *testing.T) {
 	m.submit()
 	if m.target != "https://shop.example.com" || m.ask != nil || m.ta.Value() != "" {
 		t.Fatalf("target=%q ask=%v box=%q", m.target, m.ask != nil, m.ta.Value())
+	}
+}
+
+// The brand is one line above the box, flush with its left edge, at every size.
+func TestWelcomeBrandLine(t *testing.T) {
+	m := newModel(t.TempDir())
+	for _, sz := range [][2]int{{120, 50}, {80, 24}, {60, 9}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		rows := strings.Split(stripANSI(m.render()), "\n")
+		brand, box := -1, -1
+		for i, r := range rows {
+			if brand < 0 && strings.Contains(r, "╱╱ P A R R I E R") {
+				brand = i
+			}
+			if box < 0 && strings.Contains(r, "┌─ target:") {
+				box = i
+			}
+		}
+		if brand < 0 || box < 0 || brand > box ||
+			strings.Index(rows[brand], "╱") != strings.Index(rows[box], "┌") {
+			t.Fatalf("%v: brand row %d, box row %d:\n%s", sz, brand, box, strings.Join(rows, "\n"))
+		}
 	}
 }

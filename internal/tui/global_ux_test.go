@@ -40,20 +40,16 @@ func TestGlobalUXHomeTargetAndRunsLabels(t *testing.T) {
 	m := newModel(t.TempDir())
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	out := stripANSI(m.render())
-	if !strings.Contains(out, "╭─ target: none ─") {
+	if !strings.Contains(out, "┌─ target: none ─") {
 		t.Fatalf("empty target is not explicit:\n%s", out)
 	}
-	if !strings.Contains(out, "paste a URL, host, android://pkg, or path") {
-		t.Fatalf("ghost prompt must say what to type:\n%s", out)
+	if strings.Contains(out, "paste a URL, host, android://pkg, or path") {
+		t.Fatalf("the box carries no ghost text:\n%s", out)
 	}
 	m.runs = []runInfo{{Name: "a"}, {Name: "b"}, {Name: "c"}}
 	m.runsLive = map[string]report.LiveState{"a": report.Live}
 	out = stripANSI(m.render())
 	if !strings.Contains(out, "history: 3") || !strings.Contains(out, "1 running") {
 		t.Fatalf("run labels are ambiguous:\n%s", out)
-	}
-	m.setTargetField("example.com")
-	if out := stripANSI(m.render()); !strings.Contains(out, "describe the task, or press enter") {
-		t.Fatalf("ghost prompt must follow the target:\n%s", out)
 	}
 }

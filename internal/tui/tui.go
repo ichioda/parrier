@@ -36,11 +36,12 @@ const (
 	askTargetLine = "add a target: URL, host, android://pkg, or an app file"
 	askEmptyErr   = "enter a target: URL, host, android://pkg, or an app file"
 
-	maxChips         = 4  // rendered inline; the rest collapse into "+N more"
-	recentRunsLimit  = 12 // the recent-runs read budget: the panel is the run history
-	maxRunsPanelRows = 16 // the runs list's visible-row budget
-	promptMaxRows    = 5  // the prompt box grows to five wrapped rows, then scrolls
-	maxPaletteRows   = 8
+	maxChips             = 4  // rendered inline; the rest collapse into "+N more"
+	recentRunsLimit      = 12 // the recent-runs read budget: the panel is the run history
+	maxRunsPanelRows     = 16 // the runs list's visible-row budget
+	promptMaxRows        = 5  // the prompt box grows to five wrapped rows, then scrolls
+	welcomePromptMinRows = 2  // the welcome box opens two rows tall
+	maxPaletteRows       = 8
 )
 
 // Run starts the welcome console. It refuses to start without a TTY so piped
@@ -80,9 +81,7 @@ func isTTY(f *os.File) bool {
 // theme holds every style; rebuilt when the terminal background is known.
 type theme struct {
 	wordmark lipgloss.Style
-	// markBlade and markStrike colour the brand mark: the bone blade and the
-	// red strike with its spark.
-	markBlade  lipgloss.Style
+	// markStrike colours the brand's slash.
 	markStrike lipgloss.Style
 	muted      lipgloss.Style
 	selected   lipgloss.Style
@@ -127,7 +126,6 @@ func newTheme(isDark bool) theme {
 	var t theme
 	t.dark = isDark
 	t.wordmark = lipgloss.NewStyle().Foreground(bone).Bold(true)
-	t.markBlade = lipgloss.NewStyle().Foreground(bone)
 	t.markStrike = lipgloss.NewStyle().Foreground(strike)
 	t.muted = lipgloss.NewStyle().Foreground(dim)
 	t.border = lipgloss.NewStyle().Foreground(border)
@@ -342,7 +340,14 @@ func newTargetAsk(th theme) *targetAsk {
 
 func newModel(runsRoot string) *model {
 	th := newTheme(false)
-	ta := newPromptBox("describe the task…", th.ta)
+	ta := newPromptBox("", th.ta)
+	ta.MinHeight = welcomePromptMinRows
+	ta.SetPromptFunc(2, func(pi textarea.PromptInfo) string { // the caret marks the first row only
+		if pi.LineNumber == 0 {
+			return "› "
+		}
+		return "  "
+	})
 
 	m := &model{
 		width:           80,
@@ -2276,7 +2281,6 @@ func (m *model) render() string {
 	if m.km.open {
 		return m.km.draw(m.width, m.height, m.theme, &m.hits)
 	}
-	st := m.theme
 	if m.depthPanel != nil {
 		box, local := m.depthPanel.draw()
 		return placeBox(m.width, m.height, box, local, &m.hits)
@@ -2328,27 +2332,17 @@ func (m *model) render() string {
 		parts = append(parts, textPart(""), textPart(status))
 	}
 	bodyH := max(m.height-1, 1)
-	// The ASCII wordmark replaces the text wordmark when it fits; on a
-	// terminal too small for either art, the text wordmark is the brand.
-	if brand := m.brandPart(parts, bodyH); brand.text != "" {
-		parts = append([]screenPart{brand}, parts...)
-	} else {
-		parts = append([]screenPart{textPart(st.wordmark.Render("PARRIER"))}, parts...)
-	}
+	parts = append([]screenPart{textPart(m.brandLine())}, parts...)
 	body := composeParts(m.width, bodyH, parts, &m.hits)
 	return body + "\n" + lipgloss.PlaceHorizontal(max(m.width, 1), lipgloss.Center, truncate(m.footerLine(), max(m.width, 1)))
 }
 
-// brandPart is the largest ASCII wordmark that fits above the rest of the
-// stack, drawn in the accent; composeParts centres it. An empty part means
-// the terminal is too small for any art, and render falls back to the text
-// wordmark.
-func (m *model) brandPart(rest []screenPart, height int) screenPart {
-	art := pickLogo(m.theme, m.width-4, height-blockHeight(rest))
-	if art == "" {
-		return screenPart{}
-	}
-	return textPart(art)
+// brandLine is the whole brand: a strike-red slash and the letter-spaced
+// name, flush with the box's left edge (padded to contentW so composeParts
+// centres it as a block with the box).
+func (m *model) brandLine() string {
+	mark, name := "╱╱ ", "P A R R I E R"
+	return padRight(m.theme.markStrike.Bold(true).Render(mark)+m.theme.wordmark.Render(name), m.contentW)
 }
 
 func (m *model) promptBox() string { return m.promptPart().text }
@@ -2418,24 +2412,12 @@ func (m *model) promptQuestion() string {
 	return "what should parrier do?"
 }
 
-// promptPlaceholder is the ghost text: it says what to type in THIS state.
-func (m *model) promptPlaceholder() string {
-	switch {
-	case m.extendDir != "":
-		return "what should parrier check next?"
-	case strings.TrimSpace(m.target) == "":
-		return "paste a URL, host, android://pkg, or path"
-	}
-	return "describe the task, or press enter for a full scan"
-}
-
 // promptPart is the directive box, titled with the target it will run
 // against: "what" and "the input" are one object. The border is accent while
 // the box has the cursor. The whole textarea band is one click target for
 // focus; the title is the target's click target.
 func (m *model) promptPart() screenPart {
-	m.ta.Placeholder = m.promptPlaceholder()
-	boxSt := m.theme.box
+	boxSt := m.theme.box.Border(lipgloss.NormalBorder())
 	borderSt := m.theme.dim
 	if m.ta.Focused() {
 		boxSt = boxSt.BorderForeground(m.theme.selected.GetForeground())
@@ -2445,7 +2427,7 @@ func (m *model) promptPart() screenPart {
 	title, titleW := m.targetTitle(max(m.contentW-8, 8))
 	lines := strings.Split(box, "\n")
 	fill := max(m.contentW-5-titleW, 0)
-	lines[0] = borderSt.Render("╭─ ") + title + borderSt.Render(" "+strings.Repeat("─", fill)+"╮")
+	lines[0] = borderSt.Render("┌─ ") + title + borderSt.Render(" "+strings.Repeat("─", fill)+"┐")
 	// The bottom border is the stop-when-done toggle: the box reads target /
 	// instruction / toggle, top to bottom.
 	last := len(lines) - 1
@@ -2515,7 +2497,7 @@ func (m *model) askPart() screenPart {
 	if m.ask.err != "" {
 		rows = append(rows, m.theme.styleErr.Render(wrapLine(m.ask.err, max(m.contentW-4, 12))))
 	}
-	box := m.theme.box.Width(m.contentW).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	box := m.theme.box.Border(lipgloss.NormalBorder()).Width(m.contentW).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 	return screenPart{text: head + "\n" + box, hits: []hitRect{{
 		id: hitWelcomeAsk, x: 2, y: 1, w: max(m.contentW-4, 12), h: 1,
 	}}}
@@ -2580,13 +2562,9 @@ func (m *model) settingsPart() screenPart {
 	w := m.contentW
 	warn, body, dim := m.theme.styleWarn, m.theme.body, m.theme.dim
 
-	budget, budgetSt := "no budget", body
+	budget := "no budget"
 	if m.budget > 0 {
 		budget = "$" + strconv.FormatFloat(m.budget, 'f', -1, 64) + " cap"
-	}
-	unenforced := m.budget > 0 && !m.noModel() && !m.capEffective()
-	if unenforced {
-		budgetSt = warn
 	}
 	model, modelSt := m.modelStrip(), body
 	if m.noModel() {
@@ -2594,9 +2572,9 @@ func (m *model) settingsPart() screenPart {
 	}
 	segs := []summarySeg{
 		{"model", model, modelSt},
-		{"depth", m.depthStrip(), body},
-		{"budget", budget, budgetSt},
-		{"runmode", m.runModeLine(), body},
+		{"depth", m.depthStrip(), dim},
+		{"budget", budget, dim},
+		{"runmode", m.runModeLine(), dim},
 	}
 	required := len(segs)
 	// Optional segments, most consequential first: what leaves the machine,
@@ -2618,7 +2596,7 @@ func (m *model) settingsPart() screenPart {
 		segs = append(segs, summarySeg{"effort", "effort " + e, body})
 	}
 
-	const sep, sepW = " · ", 3                             // sepW: cells (len counts bytes)
+	const sep, sepW = "   ", 3                             // sepW: cells (len counts bytes)
 	room := max(w-indent-lipgloss.Width(tail)-indent-2, 4) // 2: the gap before the tail
 	total := func() int {
 		n := 0
@@ -2699,9 +2677,6 @@ func (m *model) settingsPart() screenPart {
 	if m.noModel() {
 		problem("model", "no model · connect a provider")
 	}
-	if unenforced {
-		problem("budget", "budget not enforced · no prices set for this model")
-	}
 	return screenPart{text: strings.Join(lines, "\n"), hits: hits}
 }
 
@@ -2768,9 +2743,9 @@ func (m *model) setStopWhenDone(on bool) {
 // relative to the line.
 func (m *model) stopWhenDoneBorder(borderSt lipgloss.Style) (string, []hitRect) {
 	st := m.theme.dim
-	box, label := "☐ ", "stop when done"
+	box, label := "[ ] ", "stop when done"
 	if m.stopWhenDone {
-		box, st = "☑ ", m.theme.selected
+		box, st = "[x] ", m.theme.selected
 	}
 	if m.hoverID == hitWelcomeStrip+"stopdone" {
 		st = st.Underline(true) // hover: foreground-only (§7)
@@ -2783,7 +2758,7 @@ func (m *model) stopWhenDoneBorder(borderSt lipgloss.Style) (string, []hitRect) 
 	}
 	body = ansi.Truncate(body, room, "…")
 	fill := max(m.contentW-5-lipgloss.Width(body), 0)
-	return borderSt.Render("╰─ ") + body + borderSt.Render(" "+strings.Repeat("─", fill)+"╯"),
+	return borderSt.Render("└─ ") + body + borderSt.Render(" "+strings.Repeat("─", fill)+"┘"),
 		[]hitRect{{id: hitWelcomeStrip + "stopdone", x: 3, w: min(toggleW, lipgloss.Width(body)), h: 1}}
 }
 
@@ -2838,17 +2813,18 @@ func (m *model) targetTitle(maxW int) (string, int) {
 	return tSt.Render(identity) + badgeSt.Render(badge), lipgloss.Width(identity + badge)
 }
 
-// modelStrip is the short model form for the strip: provider·model, the env
-// fallback, or the honest empty state. The launch line keeps the long form.
+// modelStrip is the short model form for the strip: the bare model id (the
+// provider lives in /settings), or the honest empty state. The launch line
+// keeps the long form.
 func (m *model) modelStrip() string {
 	if pr, ok := m.selectedProfile(); ok {
 		if strings.TrimSpace(pr.DefaultModel) == "" {
-			return shortLabel(pr.Label) + "·no model · /model"
+			return "no model"
 		}
-		return shortLabel(pr.Label) + "·" + pr.DefaultModel
+		return pr.DefaultModel
 	}
 	if env := strings.TrimSpace(os.Getenv("PARRIER_MODEL")); env != "" {
-		return "env·" + env
+		return env
 	}
 	return "no model · /model or PARRIER_MODEL"
 }

@@ -29,9 +29,9 @@ func TestSummaryDefaultShowsOnlyTheFourAndSettings(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("default state must have no warning line:\n%s", strings.Join(lines, "\n"))
 	}
-	want := "env·test/model · deep · no budget · full auto"
+	want := "test/model   deep   no budget   full auto"
 	if got := strings.TrimSpace(lines[0]); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "settings ›") ||
-		strings.Count(got, " · ") != 3 {
+		strings.Contains(got, "·") {
 		t.Fatalf("summary = %q, want %q … settings ›", got, want)
 	}
 }
@@ -54,10 +54,10 @@ func TestSummaryShowsNonDefaults(t *testing.T) {
 
 func TestSummaryWarnings(t *testing.T) {
 	m := summaryModel(t, 100)
-	m.budget = 10 // env model has no prices: the cap cannot be enforced
+	m.budget = 10 // env model has no prices: the cap is not enforced, and the home stays quiet
 	lines := summaryLines(m)
-	if len(lines) != 2 || !strings.Contains(lines[1], "⚠ budget not enforced") {
-		t.Fatalf("unenforced budget must warn:\n%s", strings.Join(lines, "\n"))
+	if len(lines) != 1 {
+		t.Fatalf("an unenforced budget must not warn:\n%s", strings.Join(lines, "\n"))
 	}
 	t.Setenv("PARRIER_MODEL", "")
 	m.budget = 0
@@ -86,7 +86,7 @@ func TestSummaryHitsLandOnSegmentsAndDispatch(t *testing.T) {
 	m.budget = 0
 	frame := m.render()
 	for id, text := range map[string]string{
-		"model": "env·test/model", "depth": "deep", "budget": "no budget",
+		"model": "test/model", "depth": "deep", "budget": "no budget",
 		"runmode": "full auto", "settings": "settings ›",
 	} {
 		r, ok := m.hits.find(hitWelcomeStrip + id)
