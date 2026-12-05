@@ -1092,9 +1092,14 @@ func RunHeadless(ctx context.Context, opts Options) (Result, error) {
 	soloN := newSoloWorkNudger(soloWorkThreshold, func() int { return workerReg.Total() }, func(text string) {
 		emit(events.NewAgentMessage("control", text))
 	})
+	const dryWorkerThreshold = 2
+	diminishN := newDiminishingReturnsNudger(dryWorkerThreshold, stopWhenDone, lc.ConfirmedCount, func(text string) {
+		emit(events.NewAgentMessage("control", text))
+	})
 	modelWithGates.nudge = func(turn, maxTurns int) []string {
 		out := finishN.next(turn, maxTurns)
 		out = append(out, soloN.next(turn, maxTurns)...)
+		out = append(out, diminishN.next(turn, maxTurns)...)
 		return out
 	}
 
@@ -1153,6 +1158,10 @@ func RunHeadless(ctx context.Context, opts Options) (Result, error) {
 			todo = "done"
 		}
 		setWorkerTodo(name, todo)
+		diminishN.RecordWorkerDone()
+		if err != nil {
+			emit(events.NewAgentMessage("control", text))
+		}
 		emit(events.NewAgentFinished(name, status))
 		return text
 	}

@@ -598,26 +598,40 @@ func (r *WorkerRegistry) Start(name, argsJSON string, post func(text string, err
 	r.cancels[name][id] = cancel
 	r.bgSeq++
 	cpID := fmt.Sprintf("worker-%s-%d", name, r.bgSeq)
+	var fallbackTask string
+	if info := r.byName[name]; info != nil {
+		fallbackTask = info.Task
+	}
 	store := r.store
 	r.bgWG.Add(1)
 	r.mu.Unlock()
 
 	r.beginInvoke(name)
-	go r.runBackground(ctx, cancel, id, name, worker, workerRequest(argsJSON), cpID, store, post)
+	go r.runBackground(ctx, cancel, id, name, worker, workerRequest(argsJSON, fallbackTask), cpID, store, post)
 	return true, nil
 }
 
 // workerRequest is the message a worker receives. It mirrors adk.NewAgentTool,
-// which reads the "request" field of the JSON args.
-func workerRequest(argsJSON string) string {
+// which reads the "request" field of the JSON args. When the caller omits
+// arguments (e.g. `{}` after supplying the task in spawn_agents), it falls back
+// to the worker's registered task so providers never receive an empty user
+// message (which Anthropic rejects with HTTP 400).
+func workerRequest(argsJSON, fallbackTask string) string {
 	var req struct {
 		Request string `json:"request"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &req); err != nil {
-		// Not the tool's JSON shape: pass the raw text through as the request.
-		return argsJSON
+		if strings.TrimSpace(argsJSON) != "" {
+			// Not the tool's JSON shape: pass the raw text through as the request.
+			return argsJSON
+		}
+	} else if strings.TrimSpace(req.Request) != "" {
+		return req.Request
 	}
-	return req.Request
+	if strings.TrimSpace(fallbackTask) != "" {
+		return fallbackTask
+	}
+	return "Execute your assigned task."
 }
 
 // runBackground is the body of one background invocation's goroutine. It waits

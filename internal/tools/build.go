@@ -471,10 +471,10 @@ func execDescription(executor sandbox.Runner) string {
 func sandboxToolbox(image string) string {
 	const stock = " Installed: recon nmap naabu subfinder httpx katana gospider wafw00f; " +
 		"web ffuf dirsearch arjun interactsh-client mitmproxy (sqlmap, nuclei and jwt_tool have dedicated tools — use those, not the shell); " +
-		"static (APK, fetched JS) gitleaks trufflehog retire js-beautify; " +
-		"general curl wget jq git python3 node go perl ncat nc dig whois openssl gdb."
+		"static/android (APK, ELF, fetched JS) jadx apktool adb r2 radare2 objdump readelf strings file xxd sqlite3 gitleaks trufflehog retire js-beautify; " +
+		"general curl wget jq git python3 node perl ncat nc socat dig whois openssl gdb."
 	const lists = " Wordlists: SecLists at /usr/share/seclists (e.g. Discovery/Web-Content/common.txt, Discovery/DNS/subdomains-top1million-5000.txt)."
-	const android = " Android: adb jadx apktool apksigner zipalign aapt radare2 frida objection."
+	const android = " Android lab extras: apksigner zipalign aapt frida objection."
 	switch {
 	case strings.HasPrefix(image, "parrier-lab:"):
 		return stock + lists + android

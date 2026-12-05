@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -79,6 +81,39 @@ const (
 	fridaScriptErrorLimit = 5
 )
 
+var (
+	fridaLocksMu sync.Mutex
+	fridaLocks   = map[string]chan struct{}{}
+)
+
+// acquireFridaLock serializes Frida/ensure_frida operations per Android device
+// across both parallel tool calls within one worker and concurrent workers.
+// Waiting respects ctx.Done so pause/seize never blocks, and tool timeouts
+// start only after the lock is acquired.
+func acquireFridaLock(ctx context.Context, device string) (func(), error) {
+	key := strings.TrimSpace(device)
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("PARRIER_ANDROID_DEVICE"))
+	}
+	if key == "" {
+		key = "default"
+	}
+	fridaLocksMu.Lock()
+	sem, ok := fridaLocks[key]
+	if !ok {
+		sem = make(chan struct{}, 1)
+		fridaLocks[key] = sem
+	}
+	fridaLocksMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	if !cfg.Enabled {
 		return nil, nil
@@ -86,6 +121,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	ensureTool, err := utils.InferTool("ensure_frida",
 		"Install and start the pinned frida-server ("+frida.ServerVersion+") on the USB Android device. Idempotent: an already-running matching server is left alone; a download happens only when the server is missing or mismatched, and its pinned sha256 is verified before pushing. Root is required. Call this once before the other frida_* tools, and again after an adb/frida connection failure: it first attempts a bounded non-destructive adb reconnect and waits for Android boot (never adb kill-server), then repairs only a missing/stale frida-server. Retry spawn/attach yourself after recovery; they are not auto-replayed.",
 		func(ctx context.Context, in *EnsureFridaInput) (string, error) {
+			release, err := acquireFridaLock(ctx, in.Device)
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			adbPath, err := android.LocateADB(nil, nil)
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -109,6 +149,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(pkg) == "" {
 				return "", fmt.Errorf("package is required")
 			}
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			res, err := frida.RunSpawn(ctx, pkg, in.Script, secondsToWindow(in.Timeout))
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -125,6 +170,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("attach target is required")
 			}
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			res, err := frida.RunAttach(ctx, target, in.Script, secondsToWindow(in.Timeout))
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -145,6 +195,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("target is required")
 			}
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			window := secondsToWindow(in.Timeout)
 			var res *frida.Result
 			if in.Spawn {
@@ -187,6 +242,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("target is required")
 			}
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			window := secondsToWindow(in.Timeout)
 			var res *frida.Result
 			if in.Spawn {
@@ -213,6 +273,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	appsTool, err := utils.InferTool("frida_list_apps",
 		"List installed applications on the USB Android device with their package ids, names and running pids. Use it to confirm the package id to spawn.",
 		func(ctx context.Context, in *FridaAppListInput) (string, error) {
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			apps, err := frida.ListApps(ctx)
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -235,6 +300,11 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	procsTool, err := utils.InferTool("frida_list_procs",
 		"List running processes on the USB Android device with their pids. Use it to find a pid to attach to or to confirm an app is running.",
 		func(ctx context.Context, in *FridaProcessListInput) (string, error) {
+			release, err := acquireFridaLock(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			defer release()
 			procs, err := frida.ListProcesses(ctx)
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -616,6 +686,14 @@ Java.perform(function () {
     note("install.Debug", {});
   } catch (e) { note("skip.Debug", {error: String(e)}); }
   try {
+    var Build = Java.use("android.os.Build");
+    if (Build.TAGS && String(Build.TAGS.value || "").indexOf("test-keys") !== -1) {
+      Build.TAGS.value = "release-keys";
+      note("bypass.Build.TAGS", {value: "release-keys"});
+    }
+    note("install.Build.TAGS", {});
+  } catch (e) { note("skip.Build.TAGS", {error: String(e)}); }
+  try {
     var SP = Java.use("android.os.SystemProperties");
     SP.get.overloads.forEach(function (ovl) {
       ovl.implementation = function () {
@@ -703,7 +781,44 @@ try {
     }, "long", ["int", "int", "pointer", "pointer"]));
     note("install.libc.ptrace", {});
   }
-} catch (e) { note("skip.libc.ptrace", {error: String(e)}); }`, nil
+} catch (e) { note("skip.libc.ptrace", {error: String(e)}); }
+var fridaNeedles = ["frida", "gadget", "gmain", "linjector", "xposed", "substrate", "magisk"];
+var strstrLogged = {};
+function hookStrstr(symbol) {
+  var addr = null;
+  try { addr = libc ? libc.findExportByName(symbol) : Module.findGlobalExportByName(symbol); } catch (e) {}
+  if (!addr) return;
+  try {
+    Interceptor.attach(addr, {
+      onEnter: function (args) {
+        this.hide = false;
+        try {
+          if (!args[1].isNull()) {
+            var n = args[1].readUtf8String(64);
+            if (n) {
+              var nl = n.toLowerCase();
+              for (var i = 0; i < fridaNeedles.length; i++) {
+                if (nl.indexOf(fridaNeedles[i]) !== -1) { this.hide = true; this.needle = nl; break; }
+              }
+            }
+          }
+        } catch (inner) {}
+      },
+      onLeave: function (retval) {
+        if (this.hide && !retval.isNull()) {
+          if (!strstrLogged[this.needle]) {
+            strstrLogged[this.needle] = true;
+            note("bypass.libc." + symbol, {needle: this.needle});
+          }
+          retval.replace(ptr(0));
+        }
+      }
+    });
+    note("install.libc." + symbol, {});
+  } catch (e) { note("skip.libc." + symbol, {error: String(e)}); }
+}
+hookStrstr("strstr");
+hookStrstr("strcasestr");`, nil
 	case "trace":
 		if strings.TrimSpace(pattern) == "" {
 			return "", fmt.Errorf("trace needs a 'class!method' glob such as '*MainActivity!verify*'")

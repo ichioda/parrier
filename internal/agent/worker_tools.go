@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -76,10 +77,38 @@ func capList(items []string) []string {
 	return out
 }
 
+// AgentSpecList unmarshals either a JSON array of AgentSpec or a JSON-encoded
+// string containing that array (a common LLM tool-calling quirk for array
+// parameters), while keeping the JSON schema as an array of AgentSpec.
+type AgentSpecList []AgentSpec
+
+// UnmarshalJSON accepts both `[...]` and `"[...]"`.
+func (l *AgentSpecList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if strings.HasPrefix(trimmed, "\"") {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		var specs []AgentSpec
+		if err := json.Unmarshal([]byte(raw), &specs); err != nil {
+			return fmt.Errorf("agents must be a JSON array of {role, task} objects, not a truncated or malformed string: %w", err)
+		}
+		*l = specs
+		return nil
+	}
+	var specs []AgentSpec
+	if err := json.Unmarshal(data, &specs); err != nil {
+		return err
+	}
+	*l = specs
+	return nil
+}
+
 // workerSpawnArgs is the spawn_agents payload for the registry path. Spawn
 // only registers worker-as-tools; the parent invokes a worker when it decides to.
 type workerSpawnArgs struct {
-	Agents []AgentSpec `json:"agents" jsonschema:"description=Worker specs (role + task). Batch size is bounded by max concurrent agents."`
+	Agents AgentSpecList `json:"agents" jsonschema:"description=Worker specs (role + task). Batch size is bounded by max concurrent agents."`
 }
 
 // NewSpawnAgentsTool registers new workers scoped to one parent. It returns the

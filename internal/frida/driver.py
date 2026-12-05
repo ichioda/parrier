@@ -58,6 +58,7 @@ HINTS = {
     "script_error": "script threw a runtime exception; inspect script_errors and fix the JS",
     "process_died": "process died in-window — add root-check + System.exit overrides, then retry",
     "no_messages": "hook never fired — invoke the path from JS (Java.choose+call) or bump timeout",
+    "session_timeout": "app hung or blocked by anti-debug/ptrace — retry with spawn=true (auto-kills stale pid) or adb shell am force-stop",
 }
 
 
@@ -73,6 +74,8 @@ def classify_failure(error_text, exc_type=""):
         return "device_unreachable"
     if exc_type == "ProcessNotFoundError" or "unable to find process" in low or "process not found" in low:
         return "process_not_running"
+    if exc_type in ("TimedOutError", "ProcessNotRespondingError") or "unexpectedly timed out" in low:
+        return "session_timeout"
     if "unable to find application" in low:
         return "package_not_found"
     if "compile failed:" in low:
@@ -327,6 +330,27 @@ def main(argv):
     resumed = False
     try:
         if args.spawn:
+            # Clear any stale/traced/SIGSTOP instance of the package before
+            # spawning, otherwise Frida hangs with TimedOutError or
+            # ProcessNotRespondingError.
+            stale_pids = set()
+            try:
+                for app in device.enumerate_applications():
+                    if app.identifier == args.spawn and app.pid > 0:
+                        stale_pids.add(app.pid)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                for proc in device.enumerate_processes():
+                    if proc.name == args.spawn and proc.pid > 0:
+                        stale_pids.add(proc.pid)
+            except Exception:  # noqa: BLE001
+                pass
+            for spid in stale_pids:
+                try:
+                    device.kill(spid)
+                except Exception:  # noqa: BLE001
+                    pass
             spawned_pid = device.spawn([args.spawn])
             session = device.attach(spawned_pid)
         else:
@@ -357,6 +381,11 @@ def main(argv):
             try:
                 session.detach()
             except Exception:  # noqa: BLE001 - process may already be gone
+                pass
+        if spawned_pid is not None and not resumed:
+            try:
+                device.kill(spawned_pid)
+            except Exception:  # noqa: BLE001
                 pass
 
     elapsed = (time.monotonic() - clock["origin"]) if clock["origin"] is not None else 0.0

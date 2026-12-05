@@ -297,8 +297,10 @@ func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 		if g.workersBusy != nil && g.workersBusy() && g.busyHolds < maxBusyHolds {
 			g.busyHolds++
 			next := append([]*schema.Message(nil), input...)
-			if strings.TrimSpace(out.Content) != "" {
+			if out != nil && strings.TrimSpace(out.Content) != "" {
 				next = append(next, out)
+			} else {
+				next = append(next, schema.AssistantMessage("(empty response)", nil))
 			}
 			next = append(next, schema.UserMessage(workersBusyFeedback))
 			input = Compact(next, g.maxChars)
@@ -311,8 +313,10 @@ func (g *gateModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 		}
 		feedback := textOnlyFeedback[g.textOnly-1]
 		next := append([]*schema.Message(nil), input...)
-		if strings.TrimSpace(out.Content) != "" {
+		if out != nil && strings.TrimSpace(out.Content) != "" {
 			next = append(next, out)
+		} else {
+			next = append(next, schema.AssistantMessage("(empty response)", nil))
 		}
 		next = append(next, schema.UserMessage(feedback))
 		input = Compact(next, g.maxChars)
@@ -536,6 +540,79 @@ func (n *soloWorkNudger) next(turn, maxTurns int) []string {
 	msg := fmt.Sprintf(
 		"You have been running solo for %d turns — no worker has been spawned yet. You lead a team, not the only worker: spawn_agents one worker per open independent todo track NOW (recon, exploit, validate are the usual roles). If solo really is the right call for this target, say so explicitly in your final report and continue.",
 		turn)
+	if notify != nil {
+		notify(msg)
+	}
+	return []string{msg}
+}
+
+// diminishingReturnsNudger fires a one-time convergence reminder once at least
+// one confirmed finding exists and `threshold` consecutive completed workers
+// produced no new confirmed findings. Prevents unbudgeted deep runs from
+// spinning indefinitely on secondary variants or low-value follow-ups.
+type diminishingReturnsNudger struct {
+	mu            sync.Mutex
+	threshold     int
+	stopWhenDone  bool
+	dryWorkers    int
+	lastConfirmed int
+	fired         bool
+	confirmed     func() int
+	notify        func(string)
+}
+
+func newDiminishingReturnsNudger(threshold int, stopWhenDone bool, confirmed func() int, notify func(string)) *diminishingReturnsNudger {
+	return &diminishingReturnsNudger{
+		threshold:    threshold,
+		stopWhenDone: stopWhenDone,
+		confirmed:    confirmed,
+		notify:       notify,
+	}
+}
+
+// RecordWorkerDone updates the consecutive-dry-worker streak when a worker ends.
+func (n *diminishingReturnsNudger) RecordWorkerDone() {
+	if n == nil || n.confirmed == nil {
+		return
+	}
+	cur := n.confirmed()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if cur > n.lastConfirmed {
+		n.lastConfirmed = cur
+		n.dryWorkers = 0
+		return
+	}
+	if cur > 0 {
+		n.dryWorkers++
+	}
+}
+
+func (n *diminishingReturnsNudger) next(_, _ int) []string {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	if n.fired || n.lastConfirmed == 0 || n.dryWorkers < n.threshold {
+		n.mu.Unlock()
+		return nil
+	}
+	n.fired = true
+	confirmed := n.lastConfirmed
+	dry := n.dryWorkers
+	stopWhenDone := n.stopWhenDone
+	notify := n.notify
+	n.mu.Unlock()
+	var msg string
+	if stopWhenDone {
+		msg = fmt.Sprintf(
+			"Convergence check: %d confirmed finding(s) are already filed and the last %d completed workers produced no new findings. Do not spawn redundant workers for secondary variants (such as extra ABIs or minor caveats). If a confirmed finding already satisfies the operator's goal, call task_done(finding_id, reason) NOW; otherwise close remaining coverage and call finish_scan.",
+			confirmed, dry)
+	} else {
+		msg = fmt.Sprintf(
+			"Convergence check: %d confirmed finding(s) are already filed and the last %d completed workers produced no new findings. Do not spawn redundant workers for secondary variants — consolidate your findings, close remaining coverage, and call review_scan / finish_scan.",
+			confirmed, dry)
+	}
 	if notify != nil {
 		notify(msg)
 	}

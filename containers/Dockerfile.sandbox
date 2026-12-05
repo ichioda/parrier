@@ -8,7 +8,7 @@
 #
 # Build (multi-arch via buildx):
 #   docker buildx build -f containers/Dockerfile.sandbox \
-#     --platform linux/amd64,linux/arm64 -t <ns>/parrier-sandbox:0.1.4 .
+#     --platform linux/amd64,linux/arm64 -t <ns>/parrier-sandbox:0.1.5 .
 #
 # The build runs each tool's --version at the end, so a missing or broken
 # binary fails the build instead of an engagement.
@@ -31,6 +31,8 @@ ARG TRUFFLEHOG_VERSION=3.100.1
 ARG GOSPIDER_VERSION=1.1.6
 ARG NUCLEI_VERSION=3.11.1
 ARG SECLISTS_VERSION=2026.2
+ARG JADX_VERSION=1.5.1
+ARG RADARE2_VERSION=6.2.6
 # Caido 0.5x matches the sidecar bootstrap in internal/caido/caido.go. Set
 # CAIDO_VERSION=none to build without Caido (confirm redistribution terms with
 # caido.io before publishing an image that bundles it).
@@ -94,22 +96,48 @@ RUN set -eu; mkdir -p /out; \
 
 # ---- stage 3: runtime ----
 FROM debian:bookworm-slim AS sandbox
+ARG TARGETARCH
 ARG SECLISTS_VERSION
+ARG JADX_VERSION
+ARG RADARE2_VERSION
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
-# OS toolbox: recon/network, scripting runtimes, and Chromium for browser work.
+# OS toolbox: recon/network, scripting runtimes, Chromium for browser work, and
+# Android reversing (JDK + apktool + adb + multi-arch binutils; jadx installed below).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq perl openssl gdb \
-        nmap ncat netcat-traditional dnsutils whois iproute2 procps \
+        nmap ncat netcat-traditional socat dnsutils whois iproute2 procps \
+        file xxd sqlite3 \
         python3 python3-venv python3-pip \
         nodejs npm \
         chromium \
+        default-jdk-headless apktool adb binutils binutils-multiarch \
         unzip zip xz-utils \
  && rm -rf /var/lib/apt/lists/*
+
+# jadx (pure Java, works on both amd64 and arm64) for apk_decompile out of the box.
+RUN set -eu; \
+    curl -fsSL --retry 5 -o /tmp/jadx.zip \
+        "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"; \
+    mkdir -p /opt/jadx; \
+    unzip -q /tmp/jadx.zip -d /opt/jadx; \
+    rm -f /tmp/jadx.zip; \
+    ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx; \
+    jadx --version; \
+    apktool --version
+
+# radare2 (official prebuilt .deb for amd64/arm64) for native binary reversing.
+RUN set -eu; \
+    ARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    curl -fsSL --retry 5 -o /tmp/radare2.deb \
+        "https://github.com/radareorg/radare2/releases/download/${RADARE2_VERSION}/radare2_${RADARE2_VERSION}_${ARCH}.deb"; \
+    dpkg -i /tmp/radare2.deb; \
+    rm -f /tmp/radare2.deb; \
+    r2 -v
 
 # Unprivileged user and the layout the engine and lab image expect:
 # /app/.venv (Python venv), /app/certs (proxy CA), /workspace (run cwd).
@@ -142,15 +170,16 @@ COPY --from=caido /out/ /usr/local/bin/
 
 # A self-signed CA for the Caido proxy, served to the device as /ca.crt and
 # imported by caido-cli as /app/certs/ca.p12. Baked so a fresh run has a stable
-# CA without generating one per container.
+# CA without generating one per container. Caido needs the private key in the
+# p12 and rejects RSA CAs ("InvalidCertificate"), so the key is EC P-256.
 RUN set -eu; \
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
         -keyout /app/certs/ca.key -out /app/certs/ca.crt \
-        -subj "/CN=Parrier Proxy CA/O=Parrier" >/dev/null 2>&1; \
-    openssl pkcs12 -export -nokeys -in /app/certs/ca.crt \
-        -out /app/certs/ca.p12 -passout pass: 2>/dev/null \
-        || openssl pkcs12 -export -in /app/certs/ca.crt -inkey /app/certs/ca.key \
-            -out /app/certs/ca.p12 -passout pass: 2>/dev/null; \
+        -subj "/CN=Parrier Proxy CA/O=Parrier" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1; \
+    openssl pkcs12 -export -in /app/certs/ca.crt -inkey /app/certs/ca.key \
+        -out /app/certs/ca.p12 -passout pass:; \
     chown -R pentester:pentester /app/certs
 
 # SecLists subset: Discovery lists only (content and DNS), not the multi-GB
@@ -167,14 +196,32 @@ RUN set -eu; \
 
 # Prove every shipped tool is usable; fail the build otherwise.
 RUN set -eu; \
-    for t in nmap ncat curl wget jq git perl openssl gdb dig whois python3 node \
+    for t in nmap ncat socat curl wget jq git perl openssl gdb dig whois python3 node \
+             file xxd sqlite3 \
              naabu subfinder httpx katana interactsh-client ffuf gitleaks trufflehog \
              gospider nuclei mitmproxy wafw00f arjun dirsearch sqlmap jwt_tool \
-             retire js-beautify chromium; do \
+             retire js-beautify chromium jadx apktool adb strings readelf objdump r2 radare2; do \
         command -v "$t" >/dev/null || { echo "MISSING: $t" >&2; exit 1; }; \
     done; \
     test -f /app/certs/ca.p12; \
     echo "sandbox toolbox ok"
+
+# Prove Caido accepts the baked CA: start it the way the sidecar does
+# (internal/agent/caido_sidecar.go) and fetch /ca.crt.
+RUN set -eu; \
+    if command -v caido-cli >/dev/null; then \
+        caido-cli --listen 127.0.0.1:48080 --allow-guests --no-logging --no-open \
+            --data-path /tmp/caido-check --import-ca-cert /app/certs/ca.p12 \
+            --import-ca-cert-pass "" >/tmp/caido-check.log 2>&1 & pid=$!; \
+        ok=; for i in $(seq 1 30); do \
+            if curl -fs http://127.0.0.1:48080/ca.crt >/dev/null; then ok=1; break; fi; \
+            kill -0 "$pid" 2>/dev/null || break; sleep 1; \
+        done; \
+        kill "$pid" 2>/dev/null || true; \
+        [ -n "$ok" ] || { cat /tmp/caido-check.log >&2; exit 1; }; \
+        rm -rf /tmp/caido-check /tmp/caido-check.log; \
+        echo "caido CA ok"; \
+    fi
 
 USER pentester
 WORKDIR /workspace

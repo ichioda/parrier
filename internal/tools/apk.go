@@ -41,7 +41,7 @@ const (
 	apkMaxManifestBytes = 16 << 20
 	apkMaxOutputTail    = 4000
 
-	apkMissingBinaryHint = "jadx/apktool require the Android lab image (./parrier.sh build-lab). On the stock image use apk_inspect, hermes_decompile, and frida_* instead."
+	apkMissingBinaryHint = "jadx/apktool not found in this sandbox image — update/rebuild parrier-sandbox (or run ./parrier.sh build-lab). On older images without them, use apk_inspect, hermes_decompile, and frida_* instead."
 )
 
 // APKInspectInput is the apk_inspect tool schema.
@@ -109,7 +109,7 @@ func newAPKTools(ws *Workspace, runner sandbox.Runner, cfg HermesConfig) ([]tool
 		return nil, err
 	}
 	decompileTool, err := utils.InferTool("apk_decompile",
-		"Decompile an Android APK in the sandbox with jadx and/or apktool (requires the Android lab image). Accepts an APK under /workspace/... (or relative) or /targets/... and writes output under out_dir inside /workspace (default decompiled -> <out_dir>/java and/or <out_dir>/smali). Returns bounded output_tail and an actionable hint if jadx/apktool are absent on the stock image.",
+		"Decompile an Android APK in the sandbox with jadx and/or apktool. Accepts an APK under /workspace/... (or relative) or /targets/... and writes output under out_dir inside /workspace (default decompiled -> <out_dir>/java and/or <out_dir>/smali). Returns bounded output_tail and an actionable hint if jadx/apktool are absent.",
 		func(ctx context.Context, in *APKDecompileInput) (string, error) {
 			return runAPKDecompile(ctx, ws, runner, in)
 		})
@@ -260,6 +260,7 @@ func runAPKInspect(ws *Workspace, in *APKInspectInput) (string, error) {
 		out["files"] = scan.files
 	}
 
+	var parsedManifest *apkManifest
 	if scan.manifestFile == nil {
 		out["manifest_error"] = "AndroidManifest.xml not found in APK"
 	} else {
@@ -269,8 +270,13 @@ func runAPKInspect(ws *Workspace, in *APKInspectInput) (string, error) {
 		} else if manifest, parseErr := parseAXMLManifest(manifestData); parseErr != nil {
 			out["manifest_error"] = fmt.Sprintf("parse AndroidManifest.xml: %v", parseErr)
 		} else {
+			parsedManifest = manifest
 			out["manifest"] = manifest
 		}
+	}
+
+	if defenses := scanAPKDefenses(zr.File, scan, parsedManifest); !defenses.empty() {
+		out["defenses"] = defenses
 	}
 
 	out["success"] = true

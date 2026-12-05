@@ -1654,7 +1654,9 @@ func (l *lifecycle) RecordReview(v ReviewVerdict) error {
 
 const (
 	maxReviewRejects = 3
-	maxOpenItemRows  = 25
+	// maxOpenItemRows caps open "worker open item (...)" rows across the run
+	// so multi-wave worker completions cannot snowball needs_follow_up rows.
+	maxOpenItemRows = 8
 )
 
 // reviewPending reports whether Finish must still wait for a passing review.
@@ -1664,10 +1666,25 @@ func (l *lifecycle) reviewPending() bool {
 		!(l.reviewPassed && l.reviewedAt == l.mutations)
 }
 
+// ConfirmedCount returns the number of confirmed (non-lead) findings filed so far.
+func (l *lifecycle) ConfirmedCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, f := range l.findings {
+		if f.EffectiveStatus() == "confirmed" {
+			n++
+		}
+	}
+	return n
+}
+
 // RecordOpenItems turns a worker's or reviewer's unresolved items into
 // needs_follow_up coverage rows so the finish gate sees them.
-// At most maxOpenItemRows rows per call; the rest fold into one row whose
-// evidence lists them, so one verbose agent cannot flood the gate.
+// Worker open items are capped at maxOpenItemRows open rows across the entire
+// run (reviewer open items bypass the cap) so follow-up workers cannot snowball
+// the backlog; overflow items fold into one summary row or remain in the
+// worker's completion text.
 func (l *lifecycle) RecordOpenItems(agentName, role string, items []string) error {
 	var kept []string
 	for _, item := range items {
@@ -1675,9 +1692,27 @@ func (l *lifecycle) RecordOpenItems(agentName, role string, items []string) erro
 			kept = append(kept, item)
 		}
 	}
-	if len(kept) > maxOpenItemRows {
-		rest := kept[maxOpenItemRows-1:]
-		kept = append(kept[:maxOpenItemRows-1:maxOpenItemRows-1],
+	if len(kept) == 0 {
+		return nil
+	}
+	budget := maxOpenItemRows
+	if role != "reviewer" {
+		l.mu.Lock()
+		openWorker := 0
+		for _, e := range l.coverage {
+			if e.Outcome == "needs_follow_up" && strings.HasPrefix(e.RiskArea, "worker open item (") {
+				openWorker++
+			}
+		}
+		l.mu.Unlock()
+		budget = maxOpenItemRows - openWorker
+		if budget <= 0 {
+			return nil
+		}
+	}
+	if len(kept) > budget {
+		rest := kept[budget-1:]
+		kept = append(kept[:budget-1:budget-1],
 			fmt.Sprintf("%d further open items from %s: %s", len(rest), agentName, strings.Join(rest, "; ")))
 	}
 	for _, item := range kept {
@@ -1736,6 +1771,17 @@ func (l *lifecycle) StateBlock() string {
 			met = "met"
 		}
 		fmt.Fprintf(&b, "objective /%s/: %s\n", clip(l.objectivePattern, 120), met)
+	}
+	if l.stopWhenDone {
+		confirmed := 0
+		for _, f := range l.findings {
+			if f.EffectiveStatus() == "confirmed" {
+				confirmed++
+			}
+		}
+		if confirmed > 0 {
+			b.WriteString("stop_when_done: active — if a confirmed finding below already satisfies the operator's goal, call task_done(finding_id, reason) NOW (it ends the run immediately without closing remaining needs_follow_up rows).\n")
+		}
 	}
 	counts := map[string]int{}
 	classCounts := map[string]int{}

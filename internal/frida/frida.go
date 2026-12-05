@@ -328,7 +328,8 @@ func run(ctx context.Context, args []string, window time.Duration) (*Result, err
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, window+60*time.Second)
+	budget := window + 60*time.Second
+	callCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	cmdArgs := append([]string{driver}, args...)
 	cmdArgs = append(cmdArgs, "--timeout", strconv.FormatFloat(window.Seconds(), 'f', -1, 64))
@@ -344,6 +345,9 @@ func run(ctx context.Context, args []string, window time.Duration) (*Result, err
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
+	if runErr != nil && callCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil && len(bytes.TrimSpace(stdout.Bytes())) == 0 {
+		return nil, fmt.Errorf("frida driver timed out after %s (app may be hung or blocked by anti-debug/ptrace; retry spawn=true or run adb shell am force-stop)", budget.Round(time.Second))
+	}
 	return decode(stdout.Bytes(), stderr.Bytes(), runErr)
 }
 
