@@ -47,6 +47,7 @@ type FridaEnumerateInput struct {
 	Pattern string `json:"pattern,omitempty" jsonschema:"description=classes: substring of the Java class name (empty lists everything). methods: glob 'class!method', e.g. '*uncrackable*!verify*'"`
 	Kind    string `json:"kind,omitempty" jsonschema:"description=classes (default), methods, or modules (native .so modules; with a pattern also lists that module's exports)"`
 	Target  string `json:"target,omitempty" jsonschema:"description=Package id or pid to inspect (defaults to the run target package)"`
+	Modes   string `json:"modes,omitempty" jsonschema:"description=Optional comma-separated canned prelude modes to compose before enumeration (e.g. 'bypass') so anti-Frida/root-protected apps survive spawn enumeration"`
 	Spawn   bool   `json:"spawn,omitempty" jsonschema:"description=Spawn the target first instead of attaching to a running app"`
 	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
 }
@@ -59,6 +60,7 @@ type FridaScriptInput struct {
 	Target  string `json:"target,omitempty" jsonschema_description:"Package id or pid (defaults to the run target package)"`
 	Spawn   bool   `json:"spawn,omitempty" jsonschema_description:"Spawn the target first instead of attaching to a running app"`
 	Timeout int    `json:"timeout,omitempty" jsonschema_description:"Seconds to collect messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
+	Script  string `json:"script,omitempty" jsonschema_description:"Do not pass custom JS here; use frida_spawn_hook or frida_attach (with modes='bypass') instead"`
 }
 
 // FridaAppListInput is the frida_list_apps schema.
@@ -122,6 +124,7 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
+	gate := &fridaLookupGate{}
 	ensureTool, err := utils.InferTool("ensure_frida",
 		"Install and start the pinned frida-server ("+frida.ServerVersion+") on the USB Android device. Idempotent: an already-running matching server is left alone; a download happens only when the server is missing or mismatched, and its pinned sha256 is verified before pushing. Root is required. Call this once before the other frida_* tools, and again after an adb/frida connection failure: it first attempts a bounded non-destructive adb reconnect and waits for Android boot (never adb kill-server), then repairs only a missing/stale frida-server. Retry spawn/attach yourself after recovery; they are not auto-replayed.",
 		func(ctx context.Context, in *EnsureFridaInput) (string, error) {
@@ -147,14 +150,23 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 		return nil, err
 	}
 	spawnTool, err := utils.InferTool("frida_spawn_hook",
-		"Spawn an Android app with JavaScript already loaded, before the app's main thread runs. Use it to defeat startup root/emulator checks or to read crypto initialized at startup. Pass modes (e.g. modes=\"bypass\" or \"bypass,unpin\") to automatically prepend Parrier's canned anti-root/anti-Frida/unpin prelude before your custom script in one session. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
+		"Spawn an Android app with JavaScript already loaded, before the app's main thread runs. Use it to defeat startup root/emulator checks or to read crypto initialized at startup. A custom script is refused until you have called frida_search (e.g. source='codeshare') / frida_get_script to reuse a proven hook or frida_api_doc to verify a Frida 17 API, and again after a custom script throws or never fires. Pass modes (e.g. modes=\"bypass\" or \"bypass,unpin\") to automatically prepend Parrier's canned anti-root/anti-Frida/unpin prelude before your custom script in one session. The call blocks for the whole window, so trigger the code you are observing from the script itself: Java.choose a live instance (poll with setInterval until one exists) or Java.use(...).$new(), call the method, send() its arguments and return value, and send({done: true}) to end the window early. Do not drive the app with adb input taps alongside it. The script's send() payloads come back as JSON messages; prelude bypass fires are summarized under prelude.fired; script exceptions are reported separately.",
 		func(ctx context.Context, in *FridaSpawnInput) (string, error) {
 			pkg := firstNonEmpty(in.Package, cfg.Package)
 			if strings.TrimSpace(pkg) == "" {
 				return "", fmt.Errorf("package is required")
 			}
+			custom := strings.TrimSpace(in.Script) != ""
+			if custom {
+				if err := gate.check(); err != nil {
+					return "", err
+				}
+			}
 			script, err := lintAndPrepareFridaScript(in.Modes, in.Script)
 			if err != nil {
+				if custom {
+					gate.scriptFailed()
+				}
 				return "", err
 			}
 			release, err := acquireFridaLock(ctx, "")
@@ -166,20 +178,32 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
 			}
+			if custom && fridaCustomScriptFailed(res) {
+				gate.scriptFailed()
+			}
 			return fridaSessionResult("spawn", pkg, res), nil
 		})
 	if err != nil {
 		return nil, err
 	}
 	attachTool, err := utils.InferTool("frida_attach",
-		"Attach to an already running Android app and load JavaScript into it. Use for hooks that act on user/UI activity after the app is up. Pass modes (e.g. modes=\"bypass\" or \"unpin\") to prepend Parrier's canned prelude before your custom script. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
+		"Attach to an already running Android app and load JavaScript into it. Use for hooks that act on user/UI activity after the app is up. A custom script is refused until you have called frida_search (e.g. source='codeshare') / frida_get_script to reuse a proven hook or frida_api_doc to verify a Frida 17 API, and again after a custom script throws or never fires. Pass modes (e.g. modes=\"bypass\" or \"unpin\") to prepend Parrier's canned prelude before your custom script. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
 		func(ctx context.Context, in *FridaAttachInput) (string, error) {
 			target := firstNonEmpty(in.Target, cfg.Package)
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("attach target is required")
 			}
+			custom := strings.TrimSpace(in.Script) != ""
+			if custom {
+				if err := gate.check(); err != nil {
+					return "", err
+				}
+			}
 			script, err := lintAndPrepareFridaScript(in.Modes, in.Script)
 			if err != nil {
+				if custom {
+					gate.scriptFailed()
+				}
 				return "", err
 			}
 			release, err := acquireFridaLock(ctx, "")
@@ -191,17 +215,26 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
 			}
+			if custom && fridaCustomScriptFailed(res) {
+				gate.scriptFailed()
+			}
 			return fridaSessionResult("attach", target, res), nil
 		})
 	if err != nil {
 		return nil, err
 	}
 	enumerateTool, err := utils.InferTool("frida_enumerate",
-		"Enumerate loaded Java classes or methods, or native modules, in an Android app process. kind=classes filters Java.enumerateLoadedClasses by class-name substring; kind=methods runs Java.enumerateMethods with a 'class!method' glob and returns flat class/method rows; kind=modules lists native .so modules (name/base/size/path), and with a pattern also enumerates the matching module's exports. Spawns the target when spawn=true, otherwise attaches to the running app.",
+		"Enumerate loaded Java classes or methods, or native modules, in an Android app process. kind=classes filters Java.enumerateLoadedClasses by class-name substring; kind=methods runs Java.enumerateMethods with a 'class!method' glob and returns flat class/method rows; kind=modules lists native .so modules (name/base/size/path), and with a pattern also enumerates the matching module's exports. Spawns the target when spawn=true, otherwise attaches to the running app. Pass modes='bypass' when the app terminates on Frida detection.",
 		func(ctx context.Context, in *FridaEnumerateInput) (string, error) {
 			script, kind, err := fridaEnumerateScript(in.Kind, in.Pattern)
 			if err != nil {
 				return "", err
+			}
+			if strings.TrimSpace(in.Modes) != "" {
+				script, err = composeFridaScriptWithModes(in.Modes, script)
+				if err != nil {
+					return "", err
+				}
 			}
 			target := firstNonEmpty(in.Target, cfg.Package)
 			if strings.TrimSpace(target) == "" {
@@ -246,6 +279,9 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	scriptTool, err := utils.InferTool("frida_script",
 		"Run one or more canned frida hooking scripts without writing JS. Pass a single mode or comma-separated modes (e.g. mode=\"bypass,unpin\" or mode=\"bypass,unpin,http_capture\") to compose them in one session with a single Java bridge import and isolated scopes. Modes: unpin removes Java-layer SSL pinning (OkHttp3 + legacy, Conscrypt TrustManagerImpl, a forced-permissive X509TrustManager, Android NetworkSecurityConfig, TrustKit, Appmattus CT, and a generic checkServerTrusted fallback) so the proxy sees plaintext; native_unpin swaps the BoringSSL custom-verify callback in libssl.so (and Cronet when loaded) for an always-OK one — use it when unpin leaves traffic encrypted (native/Xamarin/Cronet stacks); flutter_unpin targets libflutter.so's statically-linked BoringSSL (scans exports, then an operator-supplied Memory.scan signature passed as pattern); bypass no-ops System.exit/Runtime.exit/halt, neutralizes RootBeer, lies from File.exists and libc fopen/access/stat for suspect paths only, and returns a near-miss list of root/emulator classes; trace takes a 'class!method' glob and logs each call's args/retval/this (deduped so a looping method does not flood the window); http_capture logs OkHttp requests and responses; crypto logs Cipher.init/doFinal (with hex I/O capped at 256 bytes), SecretKeySpec, IvParameterSpec, Mac.doFinal, and MessageDigest.digest; storage logs SharedPreferences, SQLiteDatabase, SQLCipher openDatabase passphrases, KeyGenParameterSpec.Builder, and ClipboardManager; biometric logs BiometricPrompt authenticate hasCryptoObject and invokes onAuthenticationSucceeded when CryptoObject is null (tagged bypass.biometric.event_only); webview logs WebView loadUrl/loadDataWithBaseURL/addJavascriptInterface/evaluateJavascript, WebSettings flags, and WebViewClient.shouldOverrideUrlLoading; ipc logs Activity startActivity/startActivityForResult, ContextWrapper sendBroadcast/startService, Intent.parseUri, and ContentResolver query/openInputStream (action, URI, component, flags, bounded extras). Spawns when spawn=true, otherwise attaches. send() output and script exceptions come back like frida_spawn_hook.",
 		func(ctx context.Context, in *FridaScriptInput) (string, error) {
+			if strings.TrimSpace(in.Script) != "" {
+				return "", fmt.Errorf("frida_script runs canned modes only and does not accept custom JS; use frida_spawn_hook or frida_attach with modes=%q instead", in.Mode)
+			}
 			script, err := fridaCannedScript(in.Mode, in.Pattern)
 			if err != nil {
 				return "", err
@@ -336,7 +372,7 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	frodoTools, err := newFrodoTools(defaultFrodoManager)
+	frodoTools, err := newFrodoTools(defaultFrodoManager, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +408,7 @@ Java.perform(function () {
       if (!pattern || all[i].indexOf(pattern) !== -1) matched.push(all[i]);
     }
     send({kind: "classes", pattern: pattern, matched: matched.length, total_loaded: all.length,
-          items: matched.slice(0, 2000)});
+          items: matched.slice(0, 2000), done: true});
   }
   scan();
 });`, kind, nil
@@ -404,7 +440,7 @@ function scan() {
     setTimeout(scan, 300);
     return;
   }
-  send({kind: "modules", pattern: pattern, matched: items.length, items: items.slice(0, 500)});
+  send({kind: "modules", pattern: pattern, matched: items.length, items: items.slice(0, 500), done: true});
 }
 scan();`, kind, nil
 	case "methods":
@@ -412,22 +448,32 @@ scan();`, kind, nil
 			return "", kind, fmt.Errorf("methods needs a glob pattern such as '*uncrackable*!verify*'")
 		}
 		return `import Java from 'frida-java-bridge';
+// On spawn=true, app classes are not loaded when Java.perform first runs;
+// retry briefly until at least one method matches (or ~3s).
 Java.perform(function () {
   var pattern = ` + string(literal) + `;
-  var groups = Java.enumerateMethods(pattern);
-  var items = [];
-  for (var i = 0; i < groups.length; i++) {
-    var group = groups[i];
-    var classes = group.classes || [];
-    for (var j = 0; j < classes.length; j++) {
-      var cls = classes[j];
-      var methods = cls.methods || [];
-      for (var k = 0; k < methods.length; k++) {
-        items.push({class: cls.name, method: methods[k]});
+  var tries = 0;
+  function scan() {
+    var groups = Java.enumerateMethods(pattern);
+    var items = [];
+    for (var i = 0; i < groups.length; i++) {
+      var group = groups[i];
+      var classes = group.classes || [];
+      for (var j = 0; j < classes.length; j++) {
+        var cls = classes[j];
+        var methods = cls.methods || [];
+        for (var k = 0; k < methods.length; k++) {
+          items.push({class: cls.name, method: methods[k]});
+        }
       }
     }
+    if (items.length === 0 && ++tries < 10) {
+      setTimeout(scan, 300);
+      return;
+    }
+    send({kind: "methods", pattern: pattern, matched: items.length, items: items.slice(0, 2000), done: true});
   }
-  send({kind: "methods", pattern: pattern, matched: items.length, items: items.slice(0, 2000)});
+  scan();
 });`, kind, nil
 	default:
 		return "", kind, fmt.Errorf("kind must be classes, methods or modules")
@@ -840,6 +886,86 @@ function looksSuspect(path) {
   if (!path) return false;
   return SUSPECT_RE.test(String(path));
 }
+// Install native libc anti-Frida/anti-root/ptrace hooks immediately at script
+// load (before Java.perform warms ART), so early JNI_OnLoad/.init_array checks
+// hit our hooks before process resume.
+var libc = null;
+try { libc = Process.getModuleByName("libc.so"); } catch (e) {}
+function hookLibc(symbol, pathArgIndex, failRetval) {
+  var addr = null;
+  try { addr = libc ? libc.findExportByName(symbol) : Module.findGlobalExportByName(symbol); } catch (e) {}
+  if (!addr) { note("miss.libc", {symbol: symbol}); return; }
+  try {
+    Interceptor.attach(addr, {
+      onEnter: function (args) {
+        this.suspect = false;
+        try {
+          var path = args[pathArgIndex].readUtf8String();
+          if (looksSuspect(path)) { this.suspect = true; this.path = path; }
+        } catch (inner) {}
+      },
+      onLeave: function (retval) {
+        if (this.suspect) { note("bypass.libc." + symbol, {path: this.path}); retval.replace(failRetval); }
+      }
+    });
+    note("install.libc." + symbol, {});
+  } catch (e) { note("skip.libc." + symbol, {error: String(e)}); }
+}
+hookLibc("fopen", 0, ptr(0));
+hookLibc("access", 0, ptr(-1));
+hookLibc("stat", 0, ptr(-1));
+hookLibc("openat", 1, ptr(-1));
+hookLibc("faccessat", 1, ptr(-1));
+hookLibc("fstatat", 1, ptr(-1));
+try {
+  var ptraceAddr = libc ? libc.findExportByName("ptrace") : Module.findGlobalExportByName("ptrace");
+  if (ptraceAddr) {
+    Interceptor.replace(ptraceAddr, new NativeCallback(function () {
+      note("bypass.libc.ptrace", {});
+      return 0;
+    }, "long", ["int", "int", "pointer", "pointer"]));
+    note("install.libc.ptrace", {});
+  }
+} catch (e) { note("skip.libc.ptrace", {error: String(e)}); }
+var fridaNeedles = ["frida", "gadget", "gmain", "linjector", "xposed", "substrate", "magisk"];
+var strstrLogged = {};
+function hookStrstr(symbol) {
+  var addr = null;
+  try { addr = libc ? libc.findExportByName(symbol) : Module.findGlobalExportByName(symbol); } catch (e) {}
+  if (!addr) return;
+  try {
+    Interceptor.attach(addr, {
+      onEnter: function (args) {
+        this.hide = false;
+        try {
+          if (!args[1].isNull()) {
+            // Unbounded readUtf8String(): passing a byte count throws on NUL bytes
+            // inside short .rodata literals like "frida" or "xposed".
+            var n = args[1].readUtf8String();
+            if (n) {
+              var nl = n.toLowerCase();
+              for (var i = 0; i < fridaNeedles.length; i++) {
+                if (nl.indexOf(fridaNeedles[i]) !== -1) { this.hide = true; this.needle = nl; break; }
+              }
+            }
+          }
+        } catch (inner) {}
+      },
+      onLeave: function (retval) {
+        if (this.hide && !retval.isNull()) {
+          if (!strstrLogged[this.needle]) {
+            strstrLogged[this.needle] = true;
+            note("bypass.libc." + symbol, {needle: this.needle});
+          }
+          retval.replace(ptr(0));
+        }
+      }
+    });
+    note("install.libc." + symbol, {});
+  } catch (e) { note("skip.libc." + symbol, {error: String(e)}); }
+}
+hookStrstr("strstr");
+hookStrstr("strcasestr");
 Java.perform(function () {
   try {
     var System = Java.use("java.lang.System");
@@ -913,85 +1039,13 @@ Java.perform(function () {
     note("install.File", {});
   } catch (e) { note("skip.File", {error: String(e)}); }
   var candidates = Java.enumerateLoadedClassesSync().filter(function (n) {
-    return /root|emulator|tamper|integrity|safetynet/i.test(n);
+    if (/^(?:android\.|androidx\.|java\.|javax\.|sun\.|dalvik\.|com\.android\.|libcore\.)/.test(n)) {
+      return false;
+    }
+    return /root|emulator|tamper|integrity|safetynet|frida|antidebug/i.test(n);
   });
   send({hook: "bypass", detector_candidates: candidates.slice(0, 40)});
-});
-var libc = null;
-try { libc = Process.getModuleByName("libc.so"); } catch (e) {}
-function hookLibc(symbol, pathArgIndex, failRetval) {
-  var addr = null;
-  try { addr = libc ? libc.findExportByName(symbol) : Module.findGlobalExportByName(symbol); } catch (e) {}
-  if (!addr) { note("miss.libc", {symbol: symbol}); return; }
-  try {
-    Interceptor.attach(addr, {
-      onEnter: function (args) {
-        this.suspect = false;
-        try {
-          var path = args[pathArgIndex].readUtf8String();
-          if (looksSuspect(path)) { this.suspect = true; this.path = path; }
-        } catch (inner) {}
-      },
-      onLeave: function (retval) {
-        if (this.suspect) { note("bypass.libc." + symbol, {path: this.path}); retval.replace(failRetval); }
-      }
-    });
-    note("install.libc." + symbol, {});
-  } catch (e) { note("skip.libc." + symbol, {error: String(e)}); }
-}
-hookLibc("fopen", 0, ptr(0));
-hookLibc("access", 0, ptr(-1));
-hookLibc("stat", 0, ptr(-1));
-hookLibc("openat", 1, ptr(-1));
-hookLibc("faccessat", 1, ptr(-1));
-hookLibc("fstatat", 1, ptr(-1));
-try {
-  var ptraceAddr = libc ? libc.findExportByName("ptrace") : Module.findGlobalExportByName("ptrace");
-  if (ptraceAddr) {
-    Interceptor.replace(ptraceAddr, new NativeCallback(function () {
-      note("bypass.libc.ptrace", {});
-      return 0;
-    }, "long", ["int", "int", "pointer", "pointer"]));
-    note("install.libc.ptrace", {});
-  }
-} catch (e) { note("skip.libc.ptrace", {error: String(e)}); }
-var fridaNeedles = ["frida", "gadget", "gmain", "linjector", "xposed", "substrate", "magisk"];
-var strstrLogged = {};
-function hookStrstr(symbol) {
-  var addr = null;
-  try { addr = libc ? libc.findExportByName(symbol) : Module.findGlobalExportByName(symbol); } catch (e) {}
-  if (!addr) return;
-  try {
-    Interceptor.attach(addr, {
-      onEnter: function (args) {
-        this.hide = false;
-        try {
-          if (!args[1].isNull()) {
-            var n = args[1].readUtf8String(64);
-            if (n) {
-              var nl = n.toLowerCase();
-              for (var i = 0; i < fridaNeedles.length; i++) {
-                if (nl.indexOf(fridaNeedles[i]) !== -1) { this.hide = true; this.needle = nl; break; }
-              }
-            }
-          }
-        } catch (inner) {}
-      },
-      onLeave: function (retval) {
-        if (this.hide && !retval.isNull()) {
-          if (!strstrLogged[this.needle]) {
-            strstrLogged[this.needle] = true;
-            note("bypass.libc." + symbol, {needle: this.needle});
-          }
-          retval.replace(ptr(0));
-        }
-      }
-    });
-    note("install.libc." + symbol, {});
-  } catch (e) { note("skip.libc." + symbol, {error: String(e)}); }
-}
-hookStrstr("strstr");
-hookStrstr("strcasestr");`, nil
+});`, nil
 	case "trace":
 		if strings.TrimSpace(pattern) == "" {
 			return "", fmt.Errorf("trace needs a 'class!method' glob such as '*MainActivity!verify*'")
@@ -1004,59 +1058,71 @@ hookStrstr("strcasestr");`, nil
 		// method called in a loop sends once, not until the message cap. On zero
 		// hits, send a near-miss list from the loosened class-side substring.
 		return `import Java from 'frida-java-bridge';
+// On spawn=true, app classes load seconds after Java.perform first runs (an
+// app class was first visible ~3.2s after spawn in a real run), so the scan
+// keeps retrying for the whole session window. A zero-match note with the
+// near-miss list goes out once at ~3s so a wrong glob is still visible.
 Java.perform(function () {
   var pattern = ` + string(literal) + `;
-  var groups = Java.enumerateMethods(pattern);
-  var targets = [];
-  for (var i = 0; i < groups.length; i++) {
-    var cls = groups[i].classes || [];
-    for (var j = 0; j < cls.length; j++) targets.push({name: cls[j].name, methods: cls[j].methods || []});
-  }
-  if (targets.length === 0) {
-    var loose = pattern.split("!")[0].replace(/[*]/g, "").toLowerCase();
-    var near = Java.enumerateLoadedClassesSync().filter(function (n) {
-      return loose && n.toLowerCase().indexOf(loose) !== -1;
-    });
-    send({hook: "trace", pattern: pattern, matched: 0, near_miss: near.slice(0, 40)});
-    return;
-  }
-  var seen = {};
-  function fire(clsName, method, that, args, retval, thrown) {
-    var a = [];
-    for (var k = 0; k < args.length; k++) { try { a.push(String(args[k])); } catch (e) { a.push("?"); } }
-    var key = clsName + "#" + method + "(" + a.join(",") + ")";
-    seen[key] = (seen[key] || 0) + 1;
-    if (seen[key] > 1) return;
-    var msg = {hook: "trace", cls: clsName, method: method, args: a,
-               "this": that === null ? null : String(that)};
-    if (thrown !== undefined) { msg.error = String(thrown); }
-    else { msg.retval = retval === undefined ? null : String(retval); }
-    send(msg);
-  }
-  var hooked = 0;
-  for (var t = 0; t < targets.length; t++) {
-    (function (entry) {
-      var C;
-      try { C = Java.use(entry.name); } catch (e) { return; }
-      entry.methods.forEach(function (m) {
-        if (!C[m]) return;
-        C[m].overloads.forEach(function (ov) {
-          ov.implementation = function () {
-            try {
-              var ret = ov.apply(this, arguments);
-              try { fire(entry.name, m, this, arguments, ret, undefined); } catch (e) {}
-              return ret;
-            } catch (err) {
-              try { fire(entry.name, m, this, arguments, undefined, err); } catch (e) {}
-              throw err;
-            }
-          };
-          hooked++;
+  var tries = 0;
+  function scanAndHook() {
+    var groups = Java.enumerateMethods(pattern);
+    var targets = [];
+    for (var i = 0; i < groups.length; i++) {
+      var cls = groups[i].classes || [];
+      for (var j = 0; j < cls.length; j++) targets.push({name: cls[j].name, methods: cls[j].methods || []});
+    }
+    if (targets.length === 0) {
+      tries++;
+      if (tries === 6) {
+        var loose = pattern.split("!")[0].replace(/[*]/g, "").toLowerCase();
+        var near = Java.enumerateLoadedClassesSync().filter(function (n) {
+          return loose && n.toLowerCase().indexOf(loose) !== -1;
         });
-      });
-    })(targets[t]);
+        send({hook: "trace", pattern: pattern, matched: 0, near_miss: near.slice(0, 40), still_waiting: true});
+      }
+      if (tries < 240) setTimeout(scanAndHook, 500); // ponytail: 2 min cap, past any frida window
+      return;
+    }
+    var seen = {};
+    function fire(clsName, method, that, args, retval, thrown) {
+      var a = [];
+      for (var k = 0; k < args.length; k++) { try { a.push(String(args[k])); } catch (e) { a.push("?"); } }
+      var key = clsName + "#" + method + "(" + a.join(",") + ")";
+      seen[key] = (seen[key] || 0) + 1;
+      if (seen[key] > 1) return;
+      var msg = {hook: "trace", cls: clsName, method: method, args: a,
+                 "this": that === null ? null : String(that)};
+      if (thrown !== undefined) { msg.error = String(thrown); }
+      else { msg.retval = retval === undefined ? null : String(retval); }
+      send(msg);
+    }
+    var hooked = 0;
+    for (var t = 0; t < targets.length; t++) {
+      (function (entry) {
+        var C;
+        try { C = Java.use(entry.name); } catch (e) { return; }
+        entry.methods.forEach(function (m) {
+          if (!C[m]) return;
+          C[m].overloads.forEach(function (ov) {
+            ov.implementation = function () {
+              try {
+                var ret = ov.apply(this, arguments);
+                try { fire(entry.name, m, this, arguments, ret, undefined); } catch (e) {}
+                return ret;
+              } catch (err) {
+                try { fire(entry.name, m, this, arguments, undefined, err); } catch (e) {}
+                throw err;
+              }
+            };
+            hooked++;
+          });
+        });
+      })(targets[t]);
+    }
+    send({hook: "trace", pattern: pattern, matched: targets.length, hooks: hooked});
   }
-  send({hook: "trace", pattern: pattern, matched: targets.length, hooks: hooked});
+  scanAndHook();
 });`, nil
 	case "http_capture":
 		// OkHttp capture: supports OkHttp 4/5 (okhttp3.internal.connection.RealCall)
@@ -2357,6 +2423,19 @@ func fridaSessionResult(mode, target string, res *frida.Result) string {
 	return fridaJSON(out)
 }
 
+// fridaCustomScriptFailed is the after-failure gate's trigger: the script
+// threw or never fired. A dead process or blocked attach is the app's doing,
+// not the script's, and owes no lookup.
+func fridaCustomScriptFailed(res *frida.Result) bool {
+	if !res.OK {
+		return false
+	}
+	if res.ErrorClass == "script_error" || res.ErrorClass == "no_messages" {
+		return true
+	}
+	return len(fridaScriptErrors(res.DecodeMessages())) > 0
+}
+
 // fridaClassify copies the driver's stable diagnosis (error_class + next-action
 // hint) onto the tool result, so the model branches on the token rather than
 // parsing prose. Present on both ok:true (silent/dead session) and ok:false.
@@ -2369,7 +2448,7 @@ func fridaClassify(out map[string]any, res *frida.Result) {
 	}
 }
 
-// fridaMeta copies the driver's session/timing metadata onto the tool result.
+// fridaMeta copies the driver's session/timing/prelude metadata onto the tool result.
 func fridaMeta(out map[string]any, res *frida.Result) {
 	if res.Session != nil {
 		out["session"] = res.Session
@@ -2377,15 +2456,21 @@ func fridaMeta(out map[string]any, res *frida.Result) {
 	if res.Timing != nil {
 		out["timing"] = res.Timing
 	}
+	if p := res.Prelude; p != nil && (len(p.Installed) > 0 || len(p.Skipped) > 0 || len(p.Fired) > 0 || len(p.DetectorCandidates) > 0) {
+		out["prelude"] = res.Prelude
+	}
 	if res.ErrorCount > 0 {
 		out["error_count"] = res.ErrorCount
 	}
 }
 
 // fridaEnumeration extracts the payload of the canned send() call, or reports
-// the scripts errors when no payload arrived.
+// the script errors when no payload arrived. When prelude modes (e.g. bypass)
+// are composed with enumeration, prefer the payload carrying a "kind" field so
+// prelude bypass events do not shadow the enumeration result.
 func fridaEnumeration(messages []frida.Message) (any, []map[string]any) {
 	errs := fridaScriptErrors(messages)
+	var fallback any
 	for _, msg := range messages {
 		if msg.Type != "send" || len(msg.Payload) == 0 {
 			continue
@@ -2394,9 +2479,16 @@ func fridaEnumeration(messages []frida.Message) (any, []map[string]any) {
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 			continue
 		}
-		return payload, errs
+		if m, ok := payload.(map[string]any); ok {
+			if _, hasKind := m["kind"]; hasKind {
+				return payload, errs
+			}
+		}
+		if fallback == nil {
+			fallback = payload
+		}
 	}
-	return nil, errs
+	return fallback, errs
 }
 
 func fridaScriptErrors(messages []frida.Message) []map[string]any {

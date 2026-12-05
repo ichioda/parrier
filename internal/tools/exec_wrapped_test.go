@@ -52,3 +52,21 @@ func TestExecRefusesWrappedBinaries(t *testing.T) {
 		}
 	}
 }
+
+func TestExecRefusesAdbBackup(t *testing.T) {
+	for cmd, refused := range map[string]bool{
+		"adb backup -noapk -f /tmp/x.ab owasp.app":                           true,
+		"timeout 25 adb -s emulator-5554 backup -f /tmp/x.ab pkg":            true,
+		"cd /workspace && adb -d restore x.ab":                               true,
+		"adb -s emulator-5554 shell bu backup pkg":                           true,
+		"adb -s emulator-5554 shell ls /sdcard/backup":                       false,
+		"adb shell dumpsys package pkg | grep -i backup":                     false,
+		"adb -s emulator-5554 shell am force-stop com.android.backupconfirm": false,
+	} {
+		fx := &fakeExec{}
+		_, err := runExec(context.Background(), Config{Executor: fx}, &ExecInput{Command: cmd})
+		if got := err != nil && strings.Contains(err.Error(), "backupconfirm"); got != refused || fx.ran == refused {
+			t.Fatalf("%q: refused=%v ran=%v, want refused=%v", cmd, got, fx.ran, refused)
+		}
+	}
+}

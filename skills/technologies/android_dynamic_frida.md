@@ -24,9 +24,9 @@ An `android://<package>` target is an app on an attached device or emulator. Ins
   - `biometric`: inspects `BiometricPrompt` `CryptoObject` binding and proves event-only (`CryptoObject == null`) bypasses.
   - `webview`: hooks `WebView` `loadUrl`, `addJavascriptInterface`, `evaluateJavascript`, `WebSettings`, and `shouldOverrideUrlLoading`.
   - `ipc`: traces `Activity.startActivity`, broadcasts, services, `Intent.parseUri`, and `ContentResolver` calls.
-- `frida_enumerate(pattern, kind=classes|methods|modules, target, spawn)`: list loaded classes, `class!method` globs, or `.so` modules (with exports when `pattern` matches a module).
+- `frida_enumerate(pattern, kind=classes|methods|modules, target, modes, spawn)`: list loaded classes, `class!method` globs, or `.so` modules (with exports when `pattern` matches a module). Pass `modes="bypass"` on anti-Frida/root-protected apps so `spawn=true` enumeration survives.
 - `frida_spawn_hook(package, modes, script, timeout)` / `frida_attach(target, modes, script, timeout)`: run custom JS (8s default, 60s max) and collect `send()` output. Pass `modes="bypass"` or `modes="bypass,unpin"` to prepend Parrier's canned anti-root/anti-Frida/unpin prelude before your custom script in one session.
-- `frida_search(query, category, platform, source, limit)` / `frida_api_doc(name, limit)` / `frida_get_script(id)`: run locally via the bundled `frodo` MCP server (offline, sub-millisecond — no external network). Use them to search CodeShare/GitHub/doc hooks, fetch full script bodies by ID, and verify exact Frida 17 API signatures before writing custom hooks.
+- `frida_search(query, category, platform, source, limit)` / `frida_api_doc(name, limit)` / `frida_get_script(id)`: run locally via the bundled `frodo` MCP server (offline, sub-millisecond — no external network). **Always query `frida_search` (especially `source="codeshare"`) and read the top match with `frida_get_script(id)` BEFORE writing custom JS from scratch** — adapting a proven CodeShare/GitHub bypass or hook pattern avoids repeated JS syntax/API debugging turns. Use `frida_api_doc(name)` to verify exact Frida 17 API signatures.
 - `pull_apk(package, device)`: `adb pull` base and split APKs into `apk/<pkg>/` with sha256 hashes; marks base APK `primary`.
 
 On the lab image, `exec_command` exposes `adb` and `frida` CLI pointed at the host's adb server (`adb shell input`, `uiautomator dump`, `logcat`, `am start`). **Never run `adb kill-server`, `adb start-server`, or `adb -a`** — that server belongs to the host. Do not `apt`/`pip` install inside `exec_command` (locked apt, 64M `/tmp`).
@@ -35,7 +35,9 @@ On the lab image, `exec_command` exposes `adb` and `frida` CLI pointed at the ho
 
 Each `frida_*` call is an isolated bounded window (8s default, 60s max). State from prior calls does not persist.
 
+- **Search CodeShare first**: before writing custom Frida JS from scratch (bypasses, crypto/JNI hooks, UI/method hooks), call `frida_search(query=..., source="codeshare")` + `frida_get_script(id)` to adapt a proven script instead of debugging custom JS across multiple retries.
 - **Self-contained scripts**: re-include helpers (`hex`, etc.) in every call; return findings via `send(payload)` (`messages[].payload`); check `script_errors` for exceptions.
+- **Early exit**: once your hook captures what it needs, send `send({..., done: true})` (or `send({__parrier_done: true})`) to end the collection window immediately instead of waiting out the full timeout.
 - **No user taps during window**: poll for live instances via `setInterval` + `Java.choose` and invoke target methods from JS, or hook startup paths (`spawn=true`).
 - **Frida 17 ESM bridge imports**: `Java` and `ObjC` are NOT globals. Every script touching Java/ObjC MUST start with:
   ```js
@@ -57,13 +59,16 @@ Each `frida_*` call is an isolated bounded window (8s default, 60s max). State f
 |---|---|---|
 | `device_unreachable` | No device answered frida | Run `ensure_frida`, retry |
 | `process_not_running` | Attach target dead | Use `spawn=true` or `frida_list_procs` |
+| `attach_blocked_ptrace` | Process running, attach refused (self-ptrace / `TracerPid != 0`) | Do NOT retry `frida_attach`; use `frida_spawn_hook(package=..., modes="bypass")` |
 | `package_not_found` | Wrong package ID | Confirm via `frida_list_apps` |
 | `compile_error` | JS syntax error | Fix at reported file/line |
 | `class_not_loaded` | `ClassNotFoundException` | `spawn=true` for startup classes, or enumerate |
 | `missing_bridge_import` | `ReferenceError: 'Java' is not defined` | Add `import Java from 'frida-java-bridge';` |
-| `script_error` | Script threw another runtime exception | Inspect `script_errors` and fix the JS |
+| `script_error` | Script threw another runtime exception | Inspect `script_errors`, then `frida_search`/`frida_api_doc` (the next custom script is refused until you do) |
 | `process_died` | Killed self in-window | Combine `frida_script(mode="bypass")` or anti-tamper hooks |
-| `no_messages` | Hook never fired in window | Trigger path via `Java.choose` + call, or increase `timeout` |
+| `no_messages` | Hook never fired in window | Trigger path via `Java.choose` + call from the script; `frida_search` first (the next custom script is refused until you do) |
+
+Custom JS in `frida_spawn_hook`/`frida_attach` is refused until the worker has made one `frida_search`, `frida_get_script` or `frida_api_doc` call, and again after a custom script throws or never fires. Canned modes (`frida_script`, `frida_enumerate`) are not gated.
 
 ## 1. Enumerate before hooking
 

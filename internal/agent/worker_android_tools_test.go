@@ -33,7 +33,10 @@ func workerToolNames(t *testing.T, deps workerFactoryDeps) map[string]bool {
 }
 
 func TestWorkerAndroidTools(t *testing.T) {
-	android := []string{"frida_spawn_hook", "frida_enumerate", "pull_apk", "hermes_decompile", "setup_android_proxy"}
+	android := []string{
+		"frida_spawn_hook", "frida_enumerate", "frida_search", "frida_api_doc", "frida_get_script",
+		"pull_apk", "hermes_decompile", "setup_android_proxy",
+	}
 	got := workerToolNames(t, workerFactoryDeps{
 		targetType: "android_app_dynamic", dynamicAndroid: true, dynamicPackage: "com.example", hermesAvailable: true,
 	})

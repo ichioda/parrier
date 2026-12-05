@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,7 +42,7 @@ func TestFrodoToolsJSONAndSSE(t *testing.T) {
 		defer srv.Close()
 
 		t.Setenv("PARRIER_FRODO_URL", srv.URL+"/mcp")
-		toolsList, err := newFrodoTools(newFrodoManager())
+		toolsList, err := newFrodoTools(newFrodoManager(), nil)
 		if err != nil {
 			t.Fatalf("newFrodoTools: %v", err)
 		}
@@ -70,7 +72,7 @@ func TestFrodoToolsJSONAndSSE(t *testing.T) {
 		defer srv.Close()
 
 		t.Setenv("PARRIER_FRODO_URL", srv.URL+"/mcp")
-		toolsList, err := newFrodoTools(newFrodoManager())
+		toolsList, err := newFrodoTools(newFrodoManager(), nil)
 		if err != nil {
 			t.Fatalf("newFrodoTools: %v", err)
 		}
@@ -82,7 +84,7 @@ func TestFrodoToolsJSONAndSSE(t *testing.T) {
 
 	t.Run("disabled via env", func(t *testing.T) {
 		t.Setenv("PARRIER_FRODO_URL", "off")
-		toolsList, err := newFrodoTools(newFrodoManager())
+		toolsList, err := newFrodoTools(newFrodoManager(), nil)
 		if err != nil {
 			t.Fatalf("newFrodoTools: %v", err)
 		}
@@ -132,6 +134,52 @@ func TestLintAndPrepareFridaScript(t *testing.T) {
 		}
 		if strings.Count(got, "frida-java-bridge") != 1 {
 			t.Fatalf("expected exactly 1 frida-java-bridge import, got: %s", got)
+		}
+	})
+}
+
+func TestEnsureWritableFrodoDB(t *testing.T) {
+	t.Run("writable source used directly", func(t *testing.T) {
+		dir := t.TempDir()
+		db := filepath.Join(dir, "frodo.db")
+		if err := os.WriteFile(db, []byte("sqlite-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ensureWritableFrodoDB(db)
+		if err != nil {
+			t.Fatalf("ensureWritableFrodoDB: %v", err)
+		}
+		if got != db {
+			t.Fatalf("got %q, want direct path %q", got, db)
+		}
+	})
+
+	t.Run("read-only source copied to writable temp cache", func(t *testing.T) {
+		srcDir := t.TempDir()
+		src := filepath.Join(srcDir, "ro-frodo.db")
+		if err := os.WriteFile(src, []byte("sqlite-ro-bytes"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		tmpRoot := t.TempDir()
+		t.Setenv("TMPDIR", tmpRoot)
+		got, err := ensureWritableFrodoDB(src)
+		if err != nil {
+			t.Fatalf("ensureWritableFrodoDB: %v", err)
+		}
+		if got == src {
+			t.Fatalf("expected cached copy path, got source %q", got)
+		}
+		if !strings.HasPrefix(got, tmpRoot) {
+			t.Fatalf("expected cached path under %q, got %q", tmpRoot, got)
+		}
+		body, err := os.ReadFile(got)
+		if err != nil || string(body) != "sqlite-ro-bytes" {
+			t.Fatalf("cached contents=%q err=%v", string(body), err)
+		}
+		// Second call reuses the cached file when size+mtime match.
+		got2, err := ensureWritableFrodoDB(src)
+		if err != nil || got2 != got {
+			t.Fatalf("second call got=%q want=%q err=%v", got2, got, err)
 		}
 	})
 }

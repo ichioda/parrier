@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -228,9 +229,9 @@ func (m *frodoManager) ensureLocalURL(ctx context.Context) (string, string, erro
 	if db == "" {
 		db = frodoDefaultDB
 	}
-	info, err := os.Stat(db)
-	if err != nil || info.IsDir() {
-		return "", "", errFrodoNotInstalled
+	db, err = ensureWritableFrodoDB(db)
+	if err != nil {
+		return "", "", err
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -305,6 +306,77 @@ func (m *frodoManager) stop() {
 	if cmd != nil && done != nil {
 		stopFrodoProcess(cmd, done)
 	}
+}
+
+func ensureWritableFrodoDB(src string) (string, error) {
+	info, err := os.Stat(src)
+	if err != nil || info.IsDir() {
+		return "", errFrodoNotInstalled
+	}
+	if frodoDBDirWritable(src) {
+		return src, nil
+	}
+	cacheDir := filepath.Join(os.TempDir(), "parrier-frodo-cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return "", fmt.Errorf("create frodo db cache dir: %w", err)
+	}
+	dst := filepath.Join(cacheDir, filepath.Base(src))
+	if dstInfo, err := os.Stat(dst); err == nil && !dstInfo.IsDir() &&
+		dstInfo.Size() == info.Size() && dstInfo.ModTime().Equal(info.ModTime()) {
+		return dst, nil
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		_ = os.Remove(dst + suffix)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return "", fmt.Errorf("open frodo db %s: %w", src, err)
+	}
+	defer in.Close()
+
+	tmp, err := os.CreateTemp(cacheDir, ".frodo-db-*")
+	if err != nil {
+		return "", fmt.Errorf("create cached frodo db: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		cleanupTmp()
+		return "", fmt.Errorf("copy frodo db to cache: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanupTmp()
+		return "", fmt.Errorf("chmod cached frodo db: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("close cached frodo db: %w", err)
+	}
+	_ = os.Chtimes(tmpPath, info.ModTime(), info.ModTime())
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("install cached frodo db: %w", err)
+	}
+	return dst, nil
+}
+
+func frodoDBDirWritable(db string) bool {
+	f, err := os.OpenFile(db, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	probe, err := os.CreateTemp(filepath.Dir(db), ".parrier-wal-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
 }
 
 func stopFrodoProcess(cmd *exec.Cmd, done <-chan struct{}) {
@@ -514,7 +586,53 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:maxBytes]
 }
 
-func newFrodoTools(mgr *frodoManager) ([]tool.InvokableTool, error) {
+// fridaLookupGate makes the frodo lookup tools mandatory for custom Frida JS,
+// per worker (tools.Build runs once per worker, and so does newFridaTools):
+// a custom script is refused until the worker has made one lookup, and again
+// after a custom script failed, until the next lookup. A lookup counts when it
+// is sent, whatever it returns, so a down frodo can never lock a worker out.
+type fridaLookupGate struct {
+	mu     sync.Mutex
+	looked bool
+	failed bool
+}
+
+func (g *fridaLookupGate) lookedUp() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.looked, g.failed = true, false
+	g.mu.Unlock()
+}
+
+// scriptFailed records that a custom script threw, failed lint, or never fired.
+func (g *fridaLookupGate) scriptFailed() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.failed = true
+	g.mu.Unlock()
+}
+
+// check refuses a custom script while a lookup is owed.
+func (g *fridaLookupGate) check() error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case !g.looked:
+		return errors.New("custom Frida JS is refused until you look up a proven pattern: call frida_search (e.g. query=\"<class or technique>\", source=\"codeshare\") and frida_get_script for a reusable hook, or frida_api_doc to check a Frida 17 API, then retry this call")
+	case g.failed:
+		return errors.New("your last custom Frida script failed (exception, lint error, or no messages); call frida_search or frida_api_doc for a working pattern before sending another custom script")
+	}
+	return nil
+}
+
+func newFrodoTools(mgr *frodoManager, gate *fridaLookupGate) ([]tool.InvokableTool, error) {
 	if mgr == nil {
 		mgr = defaultFrodoManager
 	}
@@ -552,6 +670,7 @@ func newFrodoTools(mgr *frodoManager) ([]tool.InvokableTool, error) {
 					return "", fmt.Errorf("source must be codeshare, github, or docs")
 				}
 			}
+			gate.lookedUp()
 			out, err := mgr.call(ctx, "search_scripts", args)
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -580,6 +699,7 @@ func newFrodoTools(mgr *frodoManager) ([]tool.InvokableTool, error) {
 				"name":  name,
 				"limit": limit,
 			}
+			gate.lookedUp()
 			out, err := mgr.call(ctx, "get_api_doc", args)
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
@@ -597,6 +717,7 @@ func newFrodoTools(mgr *frodoManager) ([]tool.InvokableTool, error) {
 			if id == "" {
 				return "", fmt.Errorf("id is required")
 			}
+			gate.lookedUp()
 			out, err := mgr.call(ctx, "get_script", map[string]any{"id": id})
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil

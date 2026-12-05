@@ -65,7 +65,7 @@ func TestFridaEnumerateScripts(t *testing.T) {
 		t.Fatalf("classes kind=%q script=%q err=%v", kind, script, err)
 	}
 	script, kind, err = fridaEnumerateScript("methods", "*uncrackable*!verify*")
-	if err != nil || kind != "methods" || !strings.Contains(script, "enumerateMethods") {
+	if err != nil || kind != "methods" || !strings.Contains(script, "enumerateMethods") || !strings.Contains(script, "setTimeout(scan") {
 		t.Fatalf("methods kind=%q script=%q err=%v", kind, script, err)
 	}
 	if _, _, err := fridaEnumerateScript("methods", ""); err == nil {
@@ -73,6 +73,20 @@ func TestFridaEnumerateScripts(t *testing.T) {
 	}
 	if _, _, err := fridaEnumerateScript("bogus", "x"); err == nil {
 		t.Fatal("unknown kind must be rejected")
+	}
+	// When modes="bypass" is composed with enumeration, fridaEnumeration must
+	// select the enumeration payload ("kind") rather than an earlier bypass note.
+	payload, errs := fridaEnumeration([]frida.Message{
+		{Type: "send", Payload: json.RawMessage(`{"hook":"bypass","detector_candidates":[]}`)},
+		{Type: "send", Payload: json.RawMessage(`{"tag":"bypass.libc.strstr","needle":"frida"}`)},
+		{Type: "send", Payload: json.RawMessage(`{"kind":"methods","matched":1,"items":[{"class":"C","method":"m"}],"done":true}`)},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errs: %+v", errs)
+	}
+	m, ok := payload.(map[string]any)
+	if !ok || m["kind"] != "methods" {
+		t.Fatalf("expected methods payload, got %#v", payload)
 	}
 }
 
@@ -108,10 +122,17 @@ func TestFridaCannedScriptHardening(t *testing.T) {
 		`hookLibc("faccessat", 1`,
 		`hookLibc("fstatat", 1`,
 		`"ptrace"`,
+		"args[1].readUtf8String()",
 	} {
 		if !strings.Contains(bypass, want) {
 			t.Errorf("bypass missing %q", want)
 		}
+	}
+	if strings.Contains(bypass, "readUtf8String(64)") {
+		t.Errorf("bypass must use unbounded readUtf8String() on C needles")
+	}
+	if strings.Index(bypass, `hookStrstr("strstr")`) > strings.Index(bypass, "Java.perform(") {
+		t.Errorf("bypass native hooks must install before Java.perform()")
 	}
 
 	httpCap, err := fridaCannedScript("http_capture", "")
@@ -467,5 +488,60 @@ func TestFridaScriptMetadataListsAllModes(t *testing.T) {
 	}
 	if !strings.Contains(desc, "comma-separated") || !strings.Contains(modePropDesc, "comma-separated") {
 		t.Errorf("metadata should document comma-separated composition")
+	}
+}
+
+// Custom Frida JS is gated on a frodo lookup: once before the first custom
+// script, and again after one fails. Canned modes stay ungated.
+func TestFridaCustomScriptNeedsLookup(t *testing.T) {
+	on, err := newFridaTools(FridaConfig{Enabled: true, Package: "com.example.app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range on {
+		info, _ := tl.Info(t.Context())
+		if info.Name != "frida_spawn_hook" && info.Name != "frida_attach" {
+			continue
+		}
+		_, err := tl.InvokableRun(t.Context(), `{"script":"send(1)"}`)
+		if err == nil || !strings.Contains(err.Error(), "frida_search") {
+			t.Fatalf("%s: custom script before any lookup must be refused, got %v", info.Name, err)
+		}
+	}
+
+	g := &fridaLookupGate{}
+	if g.check() == nil {
+		t.Fatal("no lookup yet: must refuse")
+	}
+	g.lookedUp()
+	if err := g.check(); err != nil {
+		t.Fatalf("after a lookup: %v", err)
+	}
+	g.scriptFailed()
+	if err := g.check(); err == nil || !strings.Contains(err.Error(), "last custom Frida script failed") {
+		t.Fatalf("after a failure: %v", err)
+	}
+	g.lookedUp()
+	if err := g.check(); err != nil {
+		t.Fatalf("lookup after failure must unlock: %v", err)
+	}
+	var nilGate *fridaLookupGate
+	if nilGate.check() != nil {
+		t.Fatal("a nil gate never refuses")
+	}
+
+	for _, c := range []struct {
+		res  frida.Result
+		fail bool
+	}{
+		{frida.Result{OK: true, ErrorClass: "no_messages"}, true},
+		{frida.Result{OK: true, ErrorClass: "script_error"}, true},
+		{frida.Result{OK: true, ErrorClass: "process_died"}, false}, // the app's doing
+		{frida.Result{OK: false, ErrorClass: "attach_blocked_ptrace"}, false},
+		{frida.Result{OK: true}, false},
+	} {
+		if got := fridaCustomScriptFailed(&c.res); got != c.fail {
+			t.Fatalf("%+v: failed=%v, want %v", c.res, got, c.fail)
+		}
 	}
 }

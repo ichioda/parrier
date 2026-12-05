@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -24,6 +25,9 @@ func runExec(ctx context.Context, cfg Config, in *ExecInput) (string, error) {
 	}
 	if tool := wrappedBinary(in.Command); tool != "" {
 		return "", fmt.Errorf("%s has a dedicated tool that enforces scope and bounds; call the %q tool instead of running it through exec_command", tool, tool)
+	}
+	if adbBackup.MatchString(in.Command) {
+		return "", fmt.Errorf("adb backup/restore is refused: it opens a com.android.backupconfirm dialog on the device that stays up after adb exits and blocks every later UI step. android:allowBackup is already readable from the manifest (apk_inspect). If that dialog is on screen, clear it with `adb shell am force-stop com.android.backupconfirm`")
 	}
 	timeout := time.Duration(in.TimeoutSecs) * time.Second
 	res, err := cfg.Executor.Exec(ctx, in.Command, timeout)
@@ -58,6 +62,10 @@ func runExec(ctx context.Context, cfg Config, in *ExecInput) (string, error) {
 	}
 	return res.Output, nil
 }
+
+// adbBackup matches `adb [global options] backup|restore` and the shell form
+// `adb shell bu backup`: the subcommand position, not any later "backup" word.
+var adbBackup = regexp.MustCompile(`\badb(?:\s+-[A-Za-z]+(?:\s+[^-\s]\S*)?)*\s+(?:shell\s+["']?bu\s+)?(?:backup|restore)\b`)
 
 // wrappedBinaries are tools that have a dedicated, guard-rail-enforcing tool;
 // exec_command refuses them so the bounds cannot be bypassed by shelling out.

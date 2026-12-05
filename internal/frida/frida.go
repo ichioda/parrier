@@ -113,10 +113,28 @@ type Result struct {
 	Processes  int               `json:"processes,omitempty"`
 	Truncated  bool              `json:"truncated,omitempty"`
 	// Populated only for spawn/attach sessions (see driver.py step 1/2).
-	Session      *Session `json:"session,omitempty"`
-	Timing       *Timing  `json:"timing,omitempty"`
-	MessageCount int      `json:"message_count,omitempty"`
-	ErrorCount   int      `json:"error_count,omitempty"`
+	Session      *Session        `json:"session,omitempty"`
+	Timing       *Timing         `json:"timing,omitempty"`
+	Prelude      *PreludeSummary `json:"prelude,omitempty"`
+	MessageCount int             `json:"message_count,omitempty"`
+	ErrorCount   int             `json:"error_count,omitempty"`
+}
+
+// PreludeSummary folds canned prelude messages (install.*, skip.*, miss.*,
+// hook.*, the bypass.* fires and the bypass detector list) out of
+// Result.Messages so they do not bloat the payload or mask a silent custom
+// hook.
+type PreludeSummary struct {
+	Installed          []string               `json:"installed,omitempty"`
+	Skipped            []string               `json:"skipped,omitempty"`
+	Fired              map[string]PreludeFire `json:"fired,omitempty"`
+	DetectorCandidates []string               `json:"detector_candidates,omitempty"`
+}
+
+// PreludeFire is one bypass tag: how often it fired and its first payload.
+type PreludeFire struct {
+	Count int             `json:"count"`
+	First json.RawMessage `json:"first,omitempty"`
 }
 
 // Session describes how the spawn/attach session was established and why it

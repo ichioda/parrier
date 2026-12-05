@@ -78,7 +78,7 @@ Pick a sink and find it with `rg` over the decompiled tree (`loadUrl`, `exec`, `
 
 Call `record_coverage` for each surface, clean results included.
 
-- **Manifest**: `android:debuggable`, `android:allowBackup`, `usesCleartextTraffic`, `minSdkVersion`/`targetSdkVersion`, custom permissions.
+- **Manifest**: `android:debuggable`, `android:allowBackup` (verify statically from `AndroidManifest.xml` / `dumpsys package` — **never run `adb backup`**, which spawns a sticky `com.android.backupconfirm` modal dialog that blocks `am start` and UI automation), `usesCleartextTraffic`, `minSdkVersion`/`targetSdkVersion`, custom permissions.
 - **Network security config** (`res/xml/network_security_config.xml`): is cleartext allowed, what are the trust anchors, are user CAs trusted (this decides the proxying work below), is pinning declared.
 - **Secrets**: `gitleaks detect --no-git -s /workspace/out/app-java`, `trufflehog filesystem /workspace/out/app`, then grep for cloud creds, API keys, signing/debug flags, and hardcoded endpoints.
 - **Exported components (`MASVS-PLATFORM`)**: providers, receivers, services, activities marked `exported="true"` or carrying an intent-filter with no signature-level permission. Exercise them with `adb shell am start`/`startservice`/`broadcast` and `adb shell content query`/`call` for ContentProviders (SQLi in projection/selection, path traversal in `openFile`, IDOR).
