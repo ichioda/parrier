@@ -275,7 +275,7 @@ func TestAndroidProxyPreflightNotice(t *testing.T) {
 // proxy lets Parrier inspect it; an operator-named image always wins; the probe
 // never runs for anything else.
 func TestResolveAndroidSandbox(t *testing.T) {
-	const stock = "ichioda/parrier-sandbox:0.1.4"
+	const stock = "ichioda/parrier-sandbox:0.1.5"
 	mustNotProbe := func() bool {
 		t.Fatal("probe must not run")
 		return false
@@ -375,7 +375,7 @@ func TestAndroidSandboxEnv(t *testing.T) {
 func TestResolveWordlistSandbox(t *testing.T) {
 	present := func() bool { return true }
 	absent := func() bool { return false }
-	stock := androidSandboxPlan{Image: "ichioda/parrier-sandbox:0.1.4"}
+	stock := androidSandboxPlan{Image: "ichioda/parrier-sandbox:0.1.5"}
 	if got := resolveWordlistSandbox(stock, false, present); got.Image != parrierSandboxImage {
 		t.Fatalf("stock image with SecLists built: got %q", got.Image)
 	}

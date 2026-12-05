@@ -4,8 +4,8 @@ The single page that says where Parrier is right now. Keep it true in the same
 change that makes it false ([rules](../CONTRIBUTING.md#5-keep-the-state-true)).
 `go test ./internal/repostate` checks the parts a machine can check.
 
-**Release:** 0.1.4 (2026-12-04) · alpha · images under `ichioda/` on Docker Hub
-**Gate:** `make check` green on `main` as of 2026-12-03
+**Release:** 0.1.5 (2026-12-05) · alpha · images under `ichioda/` on Docker Hub
+**Gate:** `make check` green on `main` as of 2026-12-05
 
 ## In flight
 
@@ -28,6 +28,12 @@ None. The chat control spec is done (see Decisions).
 
 Newest first. One line each: date, decision, why. Link a spec when there is one.
 
+- 2026-12-05: Custom Frida JS is gated on the offline frodo lookups
+  (`frida_search`/`frida_get_script`/`frida_api_doc`): refused before a worker's
+  first lookup and again after a custom script throws or never fires. Prompt
+  nudges alone were ignored in practice (the UnCrackable3 run never called them).
+  `exec_command` refuses `adb backup`/`restore`: the device-side confirm dialog
+  outlives adb and blocked every later UI step of that run.
 - 2026-12-04: release images are multi-arch (linux/amd64 + linux/arm64), each
   built on a native runner by `.github/workflows/release.yml` on a `vX.Y.Z` tag.
   Emulation fails both ways on Apple Silicon: Rosetta cannot run Frida, and QEMU

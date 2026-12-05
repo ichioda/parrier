@@ -245,11 +245,11 @@ func TestImagePullAndInspectFollowTheAllowlist(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{http.MethodPost, "/images/create?fromImage=ichioda/parrier-sandbox&tag=0.1.4", http.StatusOK},
+		{http.MethodPost, "/images/create?fromImage=ichioda/parrier-sandbox&tag=0.1.5", http.StatusOK},
 		{http.MethodPost, "/images/create?fromImage=alpine&tag=latest", http.StatusForbidden},
-		{http.MethodPost, "/images/create?fromImage=ichioda/parrier-sandbox&tag=0.1.4&fromSrc=https://example.invalid/x.tar", http.StatusForbidden},
-		{http.MethodPost, "/images/create?fromSrc=-&repo=ichioda/parrier-sandbox&tag=0.1.4", http.StatusForbidden},
-		{http.MethodGet, "/images/ichioda/parrier-sandbox:0.1.4/json", http.StatusOK},
+		{http.MethodPost, "/images/create?fromImage=ichioda/parrier-sandbox&tag=0.1.5&fromSrc=https://example.invalid/x.tar", http.StatusForbidden},
+		{http.MethodPost, "/images/create?fromSrc=-&repo=ichioda/parrier-sandbox&tag=0.1.5", http.StatusForbidden},
+		{http.MethodGet, "/images/ichioda/parrier-sandbox:0.1.5/json", http.StatusOK},
 		{http.MethodGet, "/images/alpine/json", http.StatusForbidden},
 		{http.MethodGet, "/images/json", http.StatusForbidden},
 	}
