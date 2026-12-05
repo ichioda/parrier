@@ -27,7 +27,7 @@ const (
 	// DefaultTimeout is the message-collection window when a caller omits one.
 	DefaultTimeout = 8 * time.Second
 	// MaxTimeout bounds one collection window.
-	MaxTimeout = 120 * time.Second
+	MaxTimeout = 60 * time.Second
 	// ServerVersion is the frida-server release pinned to the host frida module.
 	// internal/android only installs this version, and only after its published
 	// sha256 matches.
@@ -328,7 +328,7 @@ func run(ctx context.Context, args []string, window time.Duration) (*Result, err
 	if err != nil {
 		return nil, err
 	}
-	budget := window + 60*time.Second
+	budget := window + 15*time.Second
 	callCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	cmdArgs := append([]string{driver}, args...)

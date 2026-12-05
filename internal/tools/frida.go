@@ -27,15 +27,17 @@ type FridaConfig struct {
 // FridaSpawnInput is the frida_spawn_hook schema.
 type FridaSpawnInput struct {
 	Package string `json:"package,omitempty" jsonschema:"description=Android package id to spawn (defaults to the run target package)"`
+	Modes   string `json:"modes,omitempty" jsonschema:"description=Optional comma-separated canned prelude modes to compose before script (e.g. 'bypass' or 'bypass,unpin') so custom hooks inherit anti-root/anti-Frida/unpin protection in one session"`
 	Script  string `json:"script" jsonschema:"description=JavaScript source loaded before the app main thread resumes"`
-	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect send() messages (default 8, max 120)"`
+	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect send() messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
 }
 
 // FridaAttachInput is the frida_attach schema.
 type FridaAttachInput struct {
 	Target  string `json:"target,omitempty" jsonschema:"description=Running package id or numeric pid (defaults to the run target package)"`
+	Modes   string `json:"modes,omitempty" jsonschema:"description=Optional comma-separated canned prelude modes to compose before script (e.g. 'bypass' or 'bypass,unpin')"`
 	Script  string `json:"script" jsonschema:"description=JavaScript source to load into the running app"`
-	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect send() messages (default 8, max 120)"`
+	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect send() messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
 }
 
 // FridaEnumerateInput is the frida_enumerate schema.
@@ -44,7 +46,7 @@ type FridaEnumerateInput struct {
 	Kind    string `json:"kind,omitempty" jsonschema:"description=classes (default), methods, or modules (native .so modules; with a pattern also lists that module's exports)"`
 	Target  string `json:"target,omitempty" jsonschema:"description=Package id or pid to inspect (defaults to the run target package)"`
 	Spawn   bool   `json:"spawn,omitempty" jsonschema:"description=Spawn the target first instead of attaching to a running app"`
-	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect messages (default 8, max 120)"`
+	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Seconds to collect messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
 }
 
 // FridaScriptInput is the frida_script schema: run one or more canned hooking
@@ -54,7 +56,7 @@ type FridaScriptInput struct {
 	Pattern string `json:"pattern,omitempty" jsonschema_description:"trace: 'class!method' glob, e.g. '*MainActivity!verify*'. flutter_unpin: a Memory.scan byte signature for the target's libflutter.so verify function (version/arch specific)"`
 	Target  string `json:"target,omitempty" jsonschema_description:"Package id or pid (defaults to the run target package)"`
 	Spawn   bool   `json:"spawn,omitempty" jsonschema_description:"Spawn the target first instead of attaching to a running app"`
-	Timeout int    `json:"timeout,omitempty" jsonschema_description:"Seconds to collect messages (default 8, max 120)"`
+	Timeout int    `json:"timeout,omitempty" jsonschema_description:"Seconds to collect messages (default 8, max 60; keep 8-15 unless waiting on slow UI/network)"`
 }
 
 // FridaAppListInput is the frida_list_apps schema.
@@ -143,18 +145,22 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 		return nil, err
 	}
 	spawnTool, err := utils.InferTool("frida_spawn_hook",
-		"Spawn an Android app with JavaScript already loaded, before the app's main thread runs. Use it to defeat startup root/emulator checks or to read crypto initialized at startup. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
+		"Spawn an Android app with JavaScript already loaded, before the app's main thread runs. Use it to defeat startup root/emulator checks or to read crypto initialized at startup. Pass modes (e.g. modes=\"bypass\" or \"bypass,unpin\") to automatically prepend Parrier's canned anti-root/anti-Frida/unpin prelude before your custom script in one session. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
 		func(ctx context.Context, in *FridaSpawnInput) (string, error) {
 			pkg := firstNonEmpty(in.Package, cfg.Package)
 			if strings.TrimSpace(pkg) == "" {
 				return "", fmt.Errorf("package is required")
+			}
+			script, err := composeFridaScriptWithModes(in.Modes, in.Script)
+			if err != nil {
+				return "", err
 			}
 			release, err := acquireFridaLock(ctx, "")
 			if err != nil {
 				return "", err
 			}
 			defer release()
-			res, err := frida.RunSpawn(ctx, pkg, in.Script, secondsToWindow(in.Timeout))
+			res, err := frida.RunSpawn(ctx, pkg, script, secondsToWindow(in.Timeout))
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
 			}
@@ -164,18 +170,22 @@ func newFridaTools(cfg FridaConfig) ([]tool.InvokableTool, error) {
 		return nil, err
 	}
 	attachTool, err := utils.InferTool("frida_attach",
-		"Attach to an already running Android app and load JavaScript into it. Use for hooks that act on user/UI activity after the app is up. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
+		"Attach to an already running Android app and load JavaScript into it. Use for hooks that act on user/UI activity after the app is up. Pass modes (e.g. modes=\"bypass\" or \"unpin\") to prepend Parrier's canned prelude before your custom script. The script's send() payloads come back as JSON messages; script exceptions are reported separately.",
 		func(ctx context.Context, in *FridaAttachInput) (string, error) {
 			target := firstNonEmpty(in.Target, cfg.Package)
 			if strings.TrimSpace(target) == "" {
 				return "", fmt.Errorf("attach target is required")
+			}
+			script, err := composeFridaScriptWithModes(in.Modes, in.Script)
+			if err != nil {
+				return "", err
 			}
 			release, err := acquireFridaLock(ctx, "")
 			if err != nil {
 				return "", err
 			}
 			defer release()
-			res, err := frida.RunAttach(ctx, target, in.Script, secondsToWindow(in.Timeout))
+			res, err := frida.RunAttach(ctx, target, script, secondsToWindow(in.Timeout))
 			if err != nil {
 				return fridaJSON(map[string]any{"success": false, "error": err.Error()}), nil
 			}
@@ -444,13 +454,43 @@ func stripFridaJavaImport(script string) (string, bool) {
 	kept := make([]string, 0, len(lines))
 	found := false
 	for _, line := range lines {
-		if strings.TrimSpace(line) == fridaJavaImport {
+		t := strings.TrimSpace(line)
+		if t == fridaJavaImport ||
+			t == `import Java from "frida-java-bridge";` ||
+			t == `import Java from 'frida-java-bridge'` ||
+			t == `import Java from "frida-java-bridge"` {
 			found = true
 			continue
 		}
 		kept = append(kept, line)
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n")), found
+}
+
+// composeFridaScriptWithModes prepends one or more canned hooking modes (e.g.
+// "bypass" or "bypass,unpin") before a custom user script, hoisting a single
+// top-level frida-java-bridge import and isolating the prelude in an IIFE so
+// its helper names never collide with the custom script.
+func composeFridaScriptWithModes(modes, customScript string) (string, error) {
+	if strings.TrimSpace(modes) == "" {
+		return customScript, nil
+	}
+	prelude, err := fridaCannedScript(modes, "")
+	if err != nil {
+		return "", err
+	}
+	preludeBody, preludeJava := stripFridaJavaImport(prelude)
+	customBody, customJava := stripFridaJavaImport(customScript)
+	var out strings.Builder
+	if preludeJava || customJava {
+		out.WriteString(fridaJavaImport)
+		out.WriteString("\n\n")
+	}
+	out.WriteString("(function () {\n")
+	out.WriteString(preludeBody)
+	out.WriteString("\n})();\n\n")
+	out.WriteString(customBody)
+	return out.String(), nil
 }
 
 // fridaCannedScript returns the self-contained JS for one or more canned hooking

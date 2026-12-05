@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # Bound what one tool call can hand back to the model. A crypto hook can fire
@@ -328,6 +329,7 @@ def main(argv):
     session = None
     spawned_pid = None
     resumed = False
+    teardown_hung = False
     try:
         if args.spawn:
             # Clear any stale/traced/SIGSTOP instance of the package before
@@ -377,16 +379,24 @@ def main(argv):
         text = "%s: %s" % (type(exc).__name__, exc)
         return fail(text, classify_failure(text, type(exc).__name__))
     finally:
-        if session is not None:
-            try:
-                session.detach()
-            except Exception:  # noqa: BLE001 - process may already be gone
-                pass
-        if spawned_pid is not None and not resumed:
-            try:
-                device.kill(spawned_pid)
-            except Exception:  # noqa: BLE001
-                pass
+        def _teardown():
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:  # noqa: BLE001 - process may already be gone
+                    pass
+            if spawned_pid is not None and not resumed:
+                try:
+                    device.kill(spawned_pid)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if session is not None or (spawned_pid is not None and not resumed):
+            t = threading.Thread(target=_teardown, daemon=True)
+            t.start()
+            t.join(3.0)
+            if t.is_alive():
+                teardown_hung = True
 
     elapsed = (time.monotonic() - clock["origin"]) if clock["origin"] is not None else 0.0
     window = max(0.0, min(args.timeout, 300.0))
@@ -419,6 +429,8 @@ def main(argv):
         result["error_class"] = token
         result["hint"] = HINTS.get(token, "")
     emit(result)
+    if teardown_hung:
+        os._exit(0)
     return 0
 
 
