@@ -191,10 +191,13 @@ func TestRailShowsPerAgentFindingCount(t *testing.T) {
 	}
 
 	out := railDump(snap, nil)
-	for _, want := range []string{"recon · m 2 findings", "lead · m 1 finding"} {
+	for _, want := range []string{"recon 2 findings", "lead 1 finding"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rail missing count %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "· m") {
+		t.Fatalf("rail repeated run-default model name:\n%s", out)
 	}
 	if strings.Contains(out, "exploit (") {
 		t.Fatalf("zero-finding agent shows a count:\n%s", out)

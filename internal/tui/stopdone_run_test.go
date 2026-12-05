@@ -105,22 +105,15 @@ func TestFinishedCardTaskDoneRows(t *testing.T) {
 	}
 }
 
-func TestHeaderStopsWhenDoneBadge(t *testing.T) {
+func TestHeaderStopsWhenDoneBadgeOmitted(t *testing.T) {
 	hdr := func(o renderOpts) string {
 		return stripANSI(strings.Join(renderHeader(Snapshot{Target: "t.example"}, newTheme(true), o), ""))
 	}
-	if out := hdr(renderOpts{Width: 140, StopWhenDone: true}); !strings.Contains(out, "stops when done") {
-		t.Fatalf("missing badge:\n%s", out)
+	if out := hdr(renderOpts{Width: 140, StopWhenDone: true}); strings.Contains(out, "stops when done") {
+		t.Fatalf("header must omit noisy stops when done badge:\n%s", out)
 	}
 	if out := hdr(renderOpts{Width: 140}); strings.Contains(out, "stops when done") {
 		t.Fatalf("badge without the flag:\n%s", out)
-	}
-	// Narrow rows drop the whole badge, never cut it.
-	for w := 30; w <= 140; w += 5 {
-		out := hdr(renderOpts{Width: w, StopWhenDone: true})
-		if strings.Contains(out, "stops") && !strings.Contains(out, "stops when done") {
-			t.Errorf("w=%d: badge cut:\n%s", w, out)
-		}
 	}
 }
 
@@ -148,8 +141,8 @@ func TestRunScreenArmedEcho(t *testing.T) {
 	}
 	o := r.opts(r.snapshot(), r.snapshot().StartedAt)
 	o.Width = 200
-	if !strings.Contains(stripANSI(strings.Join(renderHeader(r.snapshot(), r.th, o), "")), "stops when done") {
-		t.Error("run header lacks the badge")
+	if strings.Contains(stripANSI(strings.Join(renderHeader(r.snapshot(), r.th, o), "")), "stops when done") {
+		t.Error("run header must omit noisy stops when done badge")
 	}
 
 	_, out = render(func(c *RunConfig) { c.Instruction = "x" })

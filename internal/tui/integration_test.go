@@ -96,12 +96,18 @@ func TestRenderHeaderCoverageBadge(t *testing.T) {
 			t.Fatalf("profile %q must not badge the header:\n%s", profile, out)
 		}
 	}
-	narrow := has("web-default", 42)
+	narrow := has("web-default", 34)
 	if strings.Contains(narrow, "cov:") {
 		t.Fatalf("narrow header kept the cov badge:\n%s", narrow)
 	}
-	if !strings.Contains(narrow, "live") || !strings.Contains(narrow, "$0.00") {
-		t.Fatalf("narrow header lost status/cost before the badge:\n%s", narrow)
+	if !strings.Contains(narrow, "●") || strings.Contains(narrow, "live") || strings.Contains(narrow, "unbudgeted") {
+		t.Fatalf("narrow header wrong:\n%s", narrow)
+	}
+	narrowBudgeted := stripANSI(strings.Join(renderHeader(Snapshot{CapUSD: 10}, newTheme(true), renderOpts{
+		Width: 42, BudgetShown: 2.0, CoverageProfile: "web-default",
+	}), ""))
+	if strings.Contains(narrowBudgeted, "cov:") || !strings.Contains(narrowBudgeted, "●") || !strings.Contains(narrowBudgeted, "$2.00") {
+		t.Fatalf("narrow budgeted header lost status/cost before the badge:\n%s", narrowBudgeted)
 	}
 }
 

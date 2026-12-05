@@ -49,11 +49,12 @@ const (
 	budgetTween = 300 * time.Millisecond
 	// runFooter is the whole advertised surface of a live run. Everything else
 	// (ctrl+p pause, ctrl+a rail, the replay and finished-card keys) lives in the
-	// `?` keymap, so the footer never grows past these five.
+	// `?` keymap, so the footer never grows past these four.
 	finishedFooter      = "e extend · n new run · v artifacts · q quit · ? keys"
 	finishedPlaceholder = "run finished · e extends it with a next step"
 	runPlaceholder      = "steer the run · enter sends an instruction…"
-	runFooter           = "enter send · esc interrupt · ctrl+s stop · ctrl+w new run · ? keys"
+	runFooter           = "⏎ send  ·  esc interrupt  ·  ^s stop  ·  ? keys"
+	agentFooter         = "⏎ send  ·  esc lead  ·  x pause  ·  ? keys"
 )
 
 // tickMsg is the one animation clock. Every frame is re-scheduled only while
@@ -235,12 +236,22 @@ type runScreen struct {
 	replay    bool
 	liveTail  bool
 	replayErr string
+
+	// copiedMsg / copiedUntil hold the transient 2s confirmation shown in the
+	// status row after a drag selection or ctrl+y yank.
+	copiedMsg   string
+	copiedUntil time.Time
+
+	// mouseOff disables Bubble Tea mouse tracking (/mouse or m in transcript)
+	// so native terminal Shift/Option drag selection works unobstructed.
+	mouseOff bool
 }
 
 // newRunScreen builds the running screen for one spawn. Nothing is spawned
 // here: the supervisor already started the child.
 func newRunScreen(cfg RunConfig, sup *Supervisor, th theme) *runScreen {
 	ta := newPromptBox(runPlaceholder, th.ta)
+	ta.Prompt = "" // rendered by the borderless composer prefix ("lead › ") instead
 
 	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(10))
 	// No soft wrap: the transcript is pre-wrapped to width (clampLines is the
@@ -419,6 +430,10 @@ func (r *runScreen) onTick(msg tickMsg) tea.Cmd {
 	snap := r.snapshot()
 	r.track(snap, msg.at)
 	r.advanceReveal()
+	if r.copiedMsg != "" && !msg.at.Before(r.copiedUntil) {
+		r.copiedMsg = ""
+		r.copiedUntil = time.Time{}
+	}
 	if !r.focused || !r.animating(snap, msg.at) {
 		return nil
 	}
@@ -437,6 +452,9 @@ func (r *runScreen) tickInterval() time.Duration {
 // screen. A finished, quiet run schedules nothing.
 func (r *runScreen) animating(snap Snapshot, now time.Time) bool {
 	if r.revealKey != "" || r.flashKey != "" {
+		return true
+	}
+	if r.copiedMsg != "" && now.Before(r.copiedUntil) {
 		return true
 	}
 	if r.budgetTo != r.budgetShownNow(now) {
@@ -683,6 +701,7 @@ var runCommands = []struct{ name, desc string }{
 	{"steer", "steer one agent · /steer [!] <agent> <text>"},
 	{"stop-agent", "cancel one agent's in-flight call · /stop-agent <agent>"},
 	{"extend-worker", "raise one worker's turn/budget cap · /extend-worker <agent> <turns> [budget]"},
+	{"mouse", "toggle mouse capture · allows native terminal selection"},
 	{"help", "keys and commands"},
 }
 
@@ -815,8 +834,7 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 		if key == "ctrl+c" {
 			return tea.Quit
 		}
-		r.detail.handleKey(msg, writeClipboard)
-		return nil
+		return r.handleDetailKey(msg)
 	}
 	// The keymap overlay is modal: it owns every key while it is up, including
 	// the scroll keys (they page the overlay, not the transcript behind it).
@@ -970,6 +988,8 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 	switch key {
 	case "ctrl+c":
 		return tea.Quit
+	case "ctrl+y":
+		return r.yankSelectionOrLatest()
 	case "ctrl+t":
 		// Density toggle, spec section 6: session-only, never persisted.
 		r.compact = !r.compact
@@ -1021,6 +1041,11 @@ func (r *runScreen) onKey(msg tea.KeyPressMsg) (cmd tea.Cmd) {
 	}
 
 	switch key {
+	case "m":
+		if r.focus == paneTranscript && !r.detailFocus {
+			r.toggleMouse()
+			return nil
+		}
 	case "o":
 		if draftEmpty && navKeys {
 			r.openDetail()
@@ -1214,8 +1239,7 @@ func (r *runScreen) onClick(msg tea.MouseClickMsg) tea.Cmd {
 		r.applyFocus()
 		return textarea.Blink
 	case id == hitDetailCopy:
-		r.detail.handleKey(tea.KeyPressMsg{Code: 'y'}, writeClipboard)
-		return nil
+		return r.handleDetailKey(tea.KeyPressMsg{Code: 'y'})
 	case strings.HasPrefix(id, hitDetailTab):
 		tab := detailTab(strings.TrimPrefix(id, hitDetailTab))
 		r.detailTab, r.detailIndex, r.detailFocus = tab, 0, true
@@ -2004,6 +2028,9 @@ func (r *runScreen) runSlash(c slashCmd) tea.Cmd {
 		r.extendInstruction = followUp
 		r.quitScreen = true
 		return nil
+	case "mouse":
+		r.toggleMouse()
+		return nil
 	default:
 		r.notice("/" + c.name + " is not available while viewing a run")
 	}
@@ -2019,9 +2046,13 @@ func (r *runScreen) markViewed(agent string) {
 }
 
 // layout sizes the viewport and the prompt for the current terminal. The body
-// gets every row the fixed chrome does not use, so the input box never scrolls
+// gets every row the fixed chrome does not use, so the input line never scrolls
 // off a short terminal.
 func (r *runScreen) layout() {
+	r.layoutFor(r.hasStatusLine(r.snapshot(), r.pendingDecisions(), time.Now()))
+}
+
+func (r *runScreen) layoutFor(hasStatus bool) {
 	railW := r.railW()
 	tw := r.w
 	if r.w >= railMinScreen && !r.railOverlay {
@@ -2030,9 +2061,13 @@ func (r *runScreen) layout() {
 	const (
 		headerH     = 1 // the budget meter is inline: the header is always one row
 		tickerRuleH = 1 // integrated ticker + top rule
-		statusRowH  = 1 // merged decision / autocomplete / thinking / unread pill row
+		hairlineH   = 1 // horizontal hairline above the borderless composer / replay hint
 		hintH       = 1
 	)
+	statusRowH := 0
+	if hasStatus {
+		statusRowH = 1
+	}
 	chipsH := 0
 	if len(r.chips) > 0 && !r.replay {
 		chipsH = 1
@@ -2045,17 +2080,14 @@ func (r *runScreen) layout() {
 		vpW = max(min(tw, r.w-railW-3), 10)
 	}
 	r.vp.SetWidth(vpW)
-	// box border (2) + horizontal padding (2): the textarea's rendered line must
-	// fit the box's inner width or lipgloss re-wraps every full row.
-	r.ta.SetWidth(max(r.w-6, 12))
-	// The prompt box grows with its wrapped rows (border 2 + content rows),
-	// so the body takes whatever is left over — never overlapping it.
-	boxH := r.ta.Height() + 2
+	_, prefixW := r.composerPrefix(r.snapshot(), r.pendingDecisions())
+	r.ta.SetWidth(max(r.w-prefixW, 10))
+	composerH := r.ta.Height()
 	if r.replay {
-		boxH = 0
+		composerH = 0
 	}
-	// header(1) + tickerRule(1) + body + statusRow(1) + boxH + chipsH + hint(1).
-	r.bodyH = max(r.h-headerH-tickerRuleH-statusRowH-boxH-chipsH-hintH, 3)
+	// header(1) + tickerRule(1) + body + statusRow(0|1) + hairline(1) + composerH + chipsH + hint(1).
+	r.bodyH = max(r.h-headerH-tickerRuleH-statusRowH-hairlineH-composerH-chipsH-hintH, 3)
 	r.vp.SetHeight(r.bodyH)
 }
 
@@ -2080,6 +2112,9 @@ func (r *runScreen) View() tea.View {
 	defer func() { r.lastView, r.lastValid = v, true }()
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeAllMotion
+	if r.mouseOff {
+		v.MouseMode = tea.MouseModeNone
+	}
 	snap := r.frameSnap // taken by render: one timeline copy per frame, not two
 	title := "parrier · " + r.runName()
 	if snap.Finished {
@@ -2143,7 +2178,13 @@ func (r *runScreen) render() string {
 	}
 	r.lastCount = len(text)
 
-	r.layout()
+	decisions := r.pendingDecisions()
+	if !r.replay {
+		r.acRefresh()
+	}
+	statusLine, pillX, pillW := r.buildStatusLine(snap, decisions, opt, now)
+	r.layoutFor(statusLine != "")
+
 	traceBefore := r.vp.YOffset()
 	if fresh {
 		r.vp.SetContentLines(text)
@@ -2151,6 +2192,10 @@ func (r *runScreen) render() string {
 	if r.follow {
 		r.vp.GotoBottom()
 		r.unread = 0
+		if statusLine != "" {
+			statusLine, pillX, pillW = r.buildStatusLine(snap, decisions, opt, now)
+			r.layoutFor(statusLine != "")
+		}
 	}
 	renderTraceLine("view=%q lines=%d vpH=%d yo=%d→%d follow=%v finished=%v seq=%d",
 		r.agentFilter, len(text), r.vp.Height(), traceBefore, r.vp.YOffset(), r.follow, snap.Finished, snap.Seq)
@@ -2225,81 +2270,42 @@ func (r *runScreen) render() string {
 		}
 	}
 
-	// Single merged status row above the prompt box: pending decision >
-	// autocomplete > thinking / filtered chat indicator on the left + unread
-	// jump pill on the right.
-	statusY := len(rows)
-	decisions := r.pendingDecisions()
-	if !r.replay {
-		r.acRefresh()
-	}
-	var statusLine string
-	switch {
-	case len(decisions) > 0 && !r.replay:
-		// A pending decision owns this row ahead of thinking status and the
-		// autocomplete strip: it is the one thing the run is blocked on.
-		statusLine = decisionBannerLine(decisions[0], len(decisions), r.th, r.w)
-	case !r.replay && len(r.acItems) > 0:
-		statusLine = r.acRow()
-	default:
-		var left string
-		switch {
-		case r.agentFilter != "":
-			left = r.th.dim.Render("← ") + agentStyle(r.th, agentKindOf(snap, r.agentFilter)).Render(r.agentFilter) + r.th.dim.Render(" · esc lead")
-			if !opt.Settled {
-				if t := agentThinking(snap, r.th, r.agentFilter, now); t != "" {
-					left += r.th.dim.Render(" · ") + t
-				}
-			}
-		case !r.railVisible() && !opt.Settled:
-			// With the rail on screen every agent's spinner is already visible:
-			// the row only speaks when the rail is not there to say it.
-			left = thinkingStatus(snap, r.th, now)
-		}
-		if r.unread > 0 {
-			pillStyle := r.th.styleLead
-			if r.hoverID == hitPill {
-				pillStyle = pillStyle.Underline(true) // hover: foreground-only (§7)
-			}
-			right := pillStyle.Render(fmt.Sprintf("↓ %d new events  ⏎", r.unread))
-			rightW := ansi.StringWidth(right)
-			if r.w <= rightW {
-				statusLine = ansi.Truncate(right, r.w, "…")
-				r.hits.add(hitPill, 0, statusY, r.w, 1)
-			} else {
-				maxLeft := max(r.w-rightW-2, 0)
-				if ansi.StringWidth(left) > maxLeft {
-					left = truncate(left, maxLeft)
-				}
-				gap := max(r.w-ansi.StringWidth(left)-rightW, 0)
-				statusLine = left + strings.Repeat(" ", gap) + right
-				r.hits.add(hitPill, r.w-rightW, statusY, rightW, 1)
-			}
-		} else {
-			statusLine = truncate(left, r.w)
+	// Live status row (omitted cleanly when empty so body + rail divider connect
+	// straight into the horizontal hairline).
+	if statusLine != "" {
+		statusY := len(rows)
+		rows = append(rows, statusLine)
+		if pillW > 0 {
+			r.hits.add(hitPill, pillX, statusY, pillW, 1)
 		}
 	}
-	rows = append(rows, statusLine)
+
+	rows = append(rows, r.hairlineRow())
 
 	if r.replay {
 		rows = append(rows, r.th.dim.Render(truncate(r.replayHintLine(), r.w)))
 	} else {
-		boxW := max(r.w-2, 16)
-		box := r.th.box.Width(boxW).Render(r.ta.View())
-		boxLines := strings.Split(box, "\n")
-		titleText, titleSt := r.promptTitle(snap, decisions)
-		title := ansi.Truncate(titleText, max(boxW-6, 4), "…")
-		fill := max(boxW-5-ansi.StringWidth(title), 0)
-		boxLines[0] = r.th.border.Render("╭─ ") + titleSt.Render(title) + r.th.border.Render(" "+strings.Repeat("─", fill)+"╮")
-		boxTop := len(rows)
-		rows = append(rows, boxLines...)
-		// Box content starts after the border (1) and the padding (1) on each side.
-		r.hits.add(hitPrompt, 2, boxTop+1, boxW-4, max(len(boxLines)-2, 1))
+		prefix, prefixW := r.composerPrefix(snap, decisions)
+		r.ta.SetWidth(max(r.w-prefixW, 10))
+		taLines := strings.Split(r.ta.View(), "\n")
+		if th := r.ta.Height(); len(taLines) > th && th > 0 {
+			taLines = taLines[:th]
+		}
+		pad := strings.Repeat(" ", prefixW)
+		composerTop := len(rows)
+		for i, line := range taLines {
+			p := pad
+			if i == 0 {
+				p = prefix
+			}
+			rows = append(rows, ansi.Truncate(p+line, r.w, ""))
+		}
+		r.hits.add(hitPrompt, 0, composerTop, r.w, max(len(taLines), 1))
+		if chips := r.chipsRow(); chips != "" {
+			rows = append(rows, chips)
+		}
+		rows = append(rows, r.th.dim.Render(truncate(r.hint(), r.w)))
 	}
-	if chips := r.chipsRow(); chips != "" {
-		rows = append(rows, chips)
-	}
-	rows = append(rows, r.th.dim.Render(truncate(r.hint(), r.w)))
 
 	// Hard clip: a short terminal must never push the input off screen.
 	if len(rows) > r.h {
@@ -2309,6 +2315,202 @@ func (r *runScreen) render() string {
 		rows = append(rows, "")
 	}
 	return strings.Join(rows, "\n")
+}
+
+// hasStatusLine reports whether the single status row above the hairline is
+// non-empty for the current screen state.
+func (r *runScreen) hasStatusLine(snap Snapshot, decisions []PendingDecision, now time.Time) bool {
+	if !r.replay && (len(decisions) > 0 || len(r.acItems) > 0) {
+		return true
+	}
+	if r.unread > 0 || (r.copiedMsg != "" && now.Before(r.copiedUntil)) {
+		return true
+	}
+	settled := r.replay && !r.liveTail
+	if settled {
+		return false
+	}
+	if r.agentFilter != "" {
+		if _, streaming := snap.Partials[r.agentFilter]; !streaming {
+			return agentThinking(snap, r.th, r.agentFilter, now) != ""
+		}
+		return false
+	}
+	if !r.railVisible() {
+		return thinkingStatus(snap, r.th, now) != ""
+	}
+	return false
+}
+
+// buildStatusLine renders the single merged status row above the hairline:
+// decision > autocomplete > copied / thinking + unread pill.
+func (r *runScreen) buildStatusLine(snap Snapshot, decisions []PendingDecision, opt renderOpts, now time.Time) (line string, pillX, pillW int) {
+	switch {
+	case len(decisions) > 0 && !r.replay:
+		return decisionBannerLine(decisions[0], len(decisions), r.th, r.w), 0, 0
+	case !r.replay && len(r.acItems) > 0:
+		return r.acRow(), 0, 0
+	}
+	var left string
+	switch {
+	case r.copiedMsg != "" && now.Before(r.copiedUntil):
+		left = r.th.styleOK.Render(r.copiedMsg)
+	case !opt.Settled:
+		switch {
+		case r.agentFilter != "":
+			if _, streaming := snap.Partials[r.agentFilter]; !streaming {
+				left = agentThinking(snap, r.th, r.agentFilter, now)
+			}
+		case !r.railVisible():
+			// With the rail on screen every agent's spinner is already visible:
+			// the row only speaks when the rail is not there to say it.
+			left = thinkingStatus(snap, r.th, now)
+		}
+	}
+	if r.unread > 0 {
+		pillStyle := r.th.styleLead
+		if r.hoverID == hitPill {
+			pillStyle = pillStyle.Underline(true) // hover: foreground-only (§7)
+		}
+		right := pillStyle.Render(fmt.Sprintf("↓ %d new events  ⏎", r.unread))
+		rightW := ansi.StringWidth(right)
+		if r.w <= rightW {
+			return ansi.Truncate(right, r.w, "…"), 0, r.w
+		}
+		maxLeft := max(r.w-rightW-2, 0)
+		if ansi.StringWidth(left) > maxLeft {
+			left = truncate(left, maxLeft)
+		}
+		gap := max(r.w-ansi.StringWidth(left)-rightW, 0)
+		return left + strings.Repeat(" ", gap) + right, r.w - rightW, rightW
+	}
+	return truncate(left, r.w), 0, 0
+}
+
+// hairlineRow renders the horizontal hairline right above the composer, joining
+// cleanly into the vertical rail divider at divX (`┴`) when the rail is shown.
+func (r *runScreen) hairlineRow() string {
+	w := max(r.w, 1)
+	if r.railOverlay || r.w < railMinScreen {
+		return r.th.border.Render(strings.Repeat("─", w))
+	}
+	divX := max(r.w-r.railW()-2, 0)
+	if divX >= w {
+		return r.th.border.Render(strings.Repeat("─", w))
+	}
+	left := strings.Repeat("─", divX)
+	right := strings.Repeat("─", max(w-divX-1, 0))
+	return ansi.Truncate(r.th.border.Render(left+"┴"+right), w, "")
+}
+
+// composerPrefix returns the bold colored target prefix (`lead › `, `recon › `,
+// `⚠ decision › `) and its cell width for the borderless composer.
+func (r *runScreen) composerPrefix(snap Snapshot, decisions []PendingDecision) (string, int) {
+	if r.replay {
+		return "", 0
+	}
+	titleText, titleSt := r.promptTitle(snap, decisions)
+	title := ansi.Truncate(titleText, max(r.w-12, 4), "…")
+	prefix := title + " › "
+	return titleSt.Render(prefix), ansi.StringWidth(prefix)
+}
+
+func (r *runScreen) handleDetailKey(msg tea.KeyPressMsg) tea.Cmd {
+	prev := r.detail.notice
+	r.detail.notice = ""
+	r.detail.handleKey(msg, func(s string) error {
+		err := writeClipboard(s)
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	if r.detail.notice == "copied" {
+		return tea.SetClipboard(r.detail.body)
+	}
+	if r.detail.notice == "" {
+		r.detail.notice = prev
+	}
+	return nil
+}
+
+func (r *runScreen) toggleMouse() {
+	r.mouseOff = !r.mouseOff
+	if r.mouseOff {
+		r.notice("mouse off · native terminal selection active (/mouse or m restores)")
+		return
+	}
+	r.notice("mouse on · click, wheel and drag selection active")
+}
+
+func (r *runScreen) yankSelectionOrLatest() tea.Cmd {
+	if r.sel.active {
+		from, to := r.sel.from, r.sel.to
+		if to < from {
+			from, to = to, from
+		}
+		if text := r.selText(from, to); text != "" {
+			return copyTextCmd(text, to-from+1)
+		}
+	}
+	text := r.latestYankText(r.snapshot())
+	if text == "" {
+		r.notice("nothing to copy")
+		return nil
+	}
+	return copyTextCmd(text, strings.Count(text, "\n")+1)
+}
+
+func (r *runScreen) latestYankText(snap Snapshot) string {
+	owner := leadName(snap)
+	if r.agentFilter != "" && r.agentFilter != owner {
+		owner = r.agentFilter
+	}
+	if !snap.Finished && (!r.replay || r.liveTail) {
+		if p, ok := snap.Partials[owner]; ok {
+			if msg := strings.TrimSpace(maskSecrets(p.Message)); msg != "" {
+				return msg
+			}
+		}
+	}
+	byID := make(map[string]Finding, len(snap.Findings))
+	for _, f := range snap.Findings {
+		byID[f.ID] = f
+	}
+	stream := snap.Stream(owner, nil)
+	for i := len(stream) - 1; i >= 0; i-- {
+		it := stream[i]
+		if isSystemAgent(it.Agent) {
+			continue
+		}
+		switch it.Kind {
+		case ItemMessage:
+			if it.Echo {
+				continue
+			}
+			if msg := strings.TrimSpace(maskSecrets(it.Text)); msg != "" {
+				return msg
+			}
+		case ItemFinding:
+			if f, ok := byID[it.FindingID]; ok {
+				title := strings.TrimSpace(maskSecrets(f.Title))
+				ev := strings.TrimSpace(maskSecrets(f.Evidence))
+				if title != "" && ev != "" {
+					return title + "\n" + ev
+				}
+				if title != "" {
+					return title
+				}
+				if ev != "" {
+					return ev
+				}
+			}
+			if title := strings.TrimSpace(maskSecrets(it.Text)); title != "" {
+				return title
+			}
+		}
+	}
+	return ""
 }
 
 // promptTitle picks the active target label embedded in the prompt box's top border.
@@ -2323,8 +2525,9 @@ func (r *runScreen) promptTitle(snap Snapshot, decisions []PendingDecision) (str
 }
 
 // tickerRow is the integrated status + rule line directly under the header:
-// `⌁ <notice> ──────┬──────── ! log`, fading to `⌁ ──────────────┬──────── ! log`
-// after tickerFade. The `┬` aligns over the vertical rail divider when visible.
+// `⌁ <notice> ──────┬──────── ! log` while a fresh notice is active, fading to
+// a clean rule `──────────────┬──────── ! log` once idle or expired. The `┬`
+// aligns over the vertical rail divider when visible.
 func (r *runScreen) tickerRow(now time.Time) string {
 	hot := r.hoverID == hitTicker
 	glyphSt := r.th.dim
@@ -2334,8 +2537,8 @@ func (r *runScreen) tickerRow(now time.Time) string {
 		logSt = logSt.Underline(true)
 	}
 	glyph := glyphSt.Render("⌁")
-	logBadge := logSt.Render("! log")
-	const logW = 6 // " ! log"
+	logPart := " " + logSt.Render("! log")
+	logW := ansi.StringWidth(logPart)
 
 	var notice string
 	var noticeSt lipgloss.Style
@@ -2355,33 +2558,51 @@ func (r *runScreen) tickerRow(now time.Time) string {
 		if notice != "" {
 			return ansi.Truncate(glyph+" "+noticeSt.Render(notice), max(r.w, 1), "")
 		}
-		return glyph
+		return ansi.Truncate(logSt.Render("! log"), max(r.w, 1), "")
 	}
 
 	hasDiv := !r.railOverlay && r.w >= railMinScreen
 	if !hasDiv {
-		left := glyph + " "
+		var left string
 		if notice != "" {
-			maxNotice := max(r.w-2-logW-2, 4)
-			left += noticeSt.Render(truncate(notice, maxNotice)) + " "
+			prefix := glyph + " "
+			maxNotice := max(r.w-ansi.StringWidth(prefix)-logW-2, 0)
+			if maxNotice >= 4 {
+				left = prefix + noticeSt.Render(ansi.Truncate(notice, maxNotice, "…")) + " "
+			}
+		}
+		if maxLeft := max(r.w-logW, 0); ansi.StringWidth(left) > maxLeft {
+			left = ansi.Truncate(left, maxLeft, "")
 		}
 		fill := max(r.w-ansi.StringWidth(left)-logW, 0)
-		row := left + r.th.border.Render(strings.Repeat("─", fill)) + " " + logBadge
+		row := left + r.th.border.Render(strings.Repeat("─", fill)) + logPart
 		return ansi.Truncate(row, r.w, "")
 	}
 
-	divX := r.w - r.railW() - 2
-	left := glyph + " "
+	divX := max(r.w-r.railW()-2, 0)
+	var left string
 	if notice != "" {
-		maxNotice := max(divX-4, 4)
-		left += noticeSt.Render(truncate(notice, maxNotice)) + " "
+		prefix := glyph + " "
+		maxNotice := max(divX-ansi.StringWidth(prefix)-2, 0)
+		if maxNotice >= 4 {
+			left = prefix + noticeSt.Render(ansi.Truncate(notice, maxNotice, "…")) + " "
+		} else if divX > ansi.StringWidth(prefix) {
+			left = ansi.Truncate(prefix+noticeSt.Render(notice), divX, "")
+		}
+	}
+	if ansi.StringWidth(left) > divX {
+		left = ansi.Truncate(left, divX, "")
 	}
 	leftFill := max(divX-ansi.StringWidth(left), 0)
-	rightW := r.w - divX - 1
+	rightW := max(r.w-divX-1, 0)
 	rightFill := max(rightW-logW, 0)
-	return left + r.th.border.Render(strings.Repeat("─", leftFill)) +
-		r.th.border.Render("┬") +
-		r.th.border.Render(strings.Repeat("─", rightFill)) + " " + logBadge
+	rightPart := r.th.border.Render(strings.Repeat("─", rightFill)) + logPart
+	if ansi.StringWidth(rightPart) > rightW {
+		rightPart = ansi.Truncate(rightPart, rightW, "")
+	}
+	row := left + r.th.border.Render(strings.Repeat("─", leftFill)) +
+		r.th.border.Render("┬") + rightPart
+	return ansi.Truncate(row, r.w, "")
 }
 
 // feed is the one machinery feed: the snapshot's system rows, the screen's own
@@ -2488,7 +2709,7 @@ func (r *runScreen) syncPlaceholder() {
 	case r.snapshot().Finished:
 		r.ta.Placeholder = finishedPlaceholder
 	case r.agentFilter != "":
-		r.ta.Placeholder = "message " + r.agentFilter + "…"
+		r.ta.Placeholder = "message this agent…"
 	default:
 		r.ta.Placeholder = runPlaceholder
 	}
@@ -2507,7 +2728,7 @@ func (r *runScreen) hint() string {
 	// Contextual footer: an open agent chat advertises the steering chord and
 	// the scoped stop; the lead's chat keeps the run-level reference.
 	if r.agentFilter != "" {
-		return "enter sends to " + r.agentFilter + " · x pause agent · esc back to lead · ? keys"
+		return agentFooter
 	}
 	return runFooter // /btw lives in the keymap and the autocomplete
 }

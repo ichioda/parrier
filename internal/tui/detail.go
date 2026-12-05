@@ -458,9 +458,9 @@ func detailRow(tab detailTab, it detailItem, selected bool, th theme, railW int)
 	return caret + mark + titleSt.Render(ansi.Truncate(it.Title, room, "…"))
 }
 
-// renderDetailMenu is the rail's context panel: a two-row tab bar (labels,
-// then a rule whose heavy segment sits under the active tab) and the active
-// tab's items, as many as maxRows allows, with the one hint that matters now.
+// renderDetailMenu is the rail's context panel: a two-row tab bar (labels with
+// the active tab bold+underlined, then a clean dim rule) and the active tab's
+// items, as many as maxRows allows.
 // Every line is inert rail chrome: agent/disc stay -1 so no menu row can
 // masquerade as a clickable agent row — the old zero-value bug painted
 // lead-row rects over the tabs, so clicking a tab opened the lead's chat.
@@ -468,7 +468,7 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 	if railW <= 0 {
 		railW = railWidth
 	}
-	var bar, rule strings.Builder
+	var bar strings.Builder
 	var segs []hitSeg
 	var items []detailItem
 	x := 0
@@ -482,25 +482,19 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 		w := lipgloss.Width(label)
 		if i > 0 {
 			bar.WriteString(gap)
-			rule.WriteString(th.border.Render(strings.Repeat("─", len(gap))))
 			x += len(gap)
 		}
 		if t == tab {
-			bar.WriteString(th.selected.Render(label))
-			rule.WriteString(th.selected.Render(strings.Repeat("━", w)))
+			bar.WriteString(th.body.Bold(true).Underline(true).Render(label))
 		} else {
 			bar.WriteString(th.dim.Render(label))
-			rule.WriteString(th.border.Render(strings.Repeat("─", w)))
 		}
 		segs = append(segs, hitSeg{id: hitDetailTab + string(t), x: x, w: w})
 		x += w
 	}
-	if x < railW {
-		rule.WriteString(th.border.Render(strings.Repeat("─", railW-x)))
-	}
 	lines := []railLine{
 		{text: ansi.Truncate(bar.String(), railW, "…"), agent: -1, disc: -1, segs: segs},
-		{text: ansi.Truncate(rule.String(), railW, ""), agent: -1, disc: -1},
+		{text: th.border.Render(strings.Repeat("─", railW)), agent: -1, disc: -1},
 	}
 	if len(items) == 0 {
 		empty := map[detailTab]string{
@@ -519,8 +513,12 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			}
 		}
 	}
+	avail := max(maxRows-len(lines), 3)
+	visible := avail
+	if len(items) > avail {
+		visible = max(avail-1, 3) // reserve the bottom row for the overflow count
+	}
 	index = max(0, min(index, len(items)-1))
-	visible := max(maxRows-len(lines)-1, 3) // the last row is the hint
 	start := 0
 	if index >= visible {
 		start = index - visible + 1
@@ -532,7 +530,11 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			text:  th.styleWarn.Render(ansi.Truncate("▶ now: "+items[nowIdx].Title, railW, "…")),
 			agent: -1, disc: -1,
 		})
-		visible = max(maxRows-len(lines)-1, 3)
+		avail = max(maxRows-len(lines), 3)
+		visible = avail
+		if len(items)-nowIdx-1 > avail {
+			visible = max(avail-1, 3)
+		}
 		start = max(index-visible+1, nowIdx+1)
 	}
 	end := min(start+visible, len(items))
@@ -542,17 +544,13 @@ func renderDetailMenu(memo *detailMemo, snap Snapshot, runDir, agent string, tab
 			agent: -1, disc: -1, id: hitDetailItem + strconv.Itoa(i),
 		})
 	}
-	hint := "tab · [ ] tabs · o open"
-	if replay {
-		// Replay swallows every one of those keys; the arrows still move.
-		hint = "↑↓ move"
-	} else if focused {
-		hint = "↑↓ move · enter open · esc back"
-	}
 	if more := len(items) - end; more > 0 {
-		hint = fmt.Sprintf("↓ %d more · ", more) + hint
+		lines = append(lines, railLine{
+			text:  th.dim.Render(ansi.Truncate(fmt.Sprintf("  ↓ %d more", more), railW, "…")),
+			agent: -1, disc: -1,
+		})
 	}
-	return append(lines, railLine{text: th.dim.Render(ansi.Truncate("  "+hint, railW, "…")), agent: -1, disc: -1})
+	return lines
 }
 
 func (r *runScreen) cycleDetailTab(delta int) {

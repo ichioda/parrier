@@ -117,7 +117,7 @@ func newTheme(isDark bool) theme {
 	// true pastel would fail contrast there). Bone is the blade, and becomes
 	// ink on a light background.
 	strike := lightDark(lipgloss.Color("#B42E1D"), lipgloss.Color("#FE422E"))
-	accent := lightDark(lipgloss.Color("#B04A40"), lipgloss.Color("#F28B82"))
+	accent := lightDark(lipgloss.Color("#B03A2E"), lipgloss.Color("#E05A47"))
 	bone := lightDark(lipgloss.Color("#2A2724"), lipgloss.Color("#F0EDE5"))
 	// Dim carries real content (labels, hints, footer), so it must still clear
 	// WCAG 4.5:1: warm ash #6E6A63 on white ≈ 5.4:1, #8E8A82 on #1e1e1e ≈ 4.8:1.
@@ -144,9 +144,13 @@ func newTheme(isDark bool) theme {
 		MarginRight(1)
 
 	ta := textarea.DefaultStyles(isDark)
+	ta.Focused.CursorLine = lipgloss.NewStyle()
 	ta.Focused.Placeholder = lipgloss.NewStyle().Foreground(dim)
+	ta.Focused.Selection = lipgloss.NewStyle().Underline(true)
 	ta.Focused.Text = lipgloss.NewStyle()
 	ta.Focused.Prompt = lipgloss.NewStyle().Foreground(accent)
+	ta.Blurred.CursorLine = lipgloss.NewStyle()
+	ta.Blurred.Selection = lipgloss.NewStyle().Underline(true)
 	ta.Blurred.Prompt = lipgloss.NewStyle().Foreground(dim)
 	ta.Cursor.Color = accent
 	ta.Cursor.Shape = tea.CursorBar
@@ -163,14 +167,13 @@ func newTheme(isDark bool) theme {
 	ti.Cursor.Blink = true
 	t.ti = ti
 
-	// Phase 2b families. Lead is the accent (the strike), reviewer green, the
-	// worker family magenta, system dim; ok/err/warn are reserved for verdicts
-	// and gates. Errors and critical use a crimson-pink so they never read as
-	// the orange-red accent.
+	// Phase 2b families. Lead is the strike accent, reviewer emerald, the
+	// worker family cold steel-cyan, system dim; ok/err/warn are reserved for
+	// verdicts and gates.
 	lead := accent
-	green := lightDark(lipgloss.Color("28"), lipgloss.Color("78"))
-	magenta := lightDark(lipgloss.Color("90"), lipgloss.Color("213"))
-	red := lightDark(lipgloss.Color("#B0174A"), lipgloss.Color("#FF5C8A"))
+	green := lightDark(lipgloss.Color("#237A4B"), lipgloss.Color("#73C991"))
+	worker := lightDark(lipgloss.Color("#2B5B84"), lipgloss.Color("#7DC4E4"))
+	red := lightDark(lipgloss.Color("#B42318"), lipgloss.Color("#F14C4C"))
 	amber := lightDark(lipgloss.Color("136"), lipgloss.Color("214"))
 
 	t.base = lipgloss.NewStyle()
@@ -178,7 +181,7 @@ func newTheme(isDark bool) theme {
 	t.dim = t.muted
 	t.dimItalic = lipgloss.NewStyle().Foreground(dim).Italic(true)
 	t.styleLead = lipgloss.NewStyle().Foreground(lead)
-	t.styleWorker = lipgloss.NewStyle().Foreground(magenta)
+	t.styleWorker = lipgloss.NewStyle().Foreground(worker)
 	t.styleReviewer = lipgloss.NewStyle().Foreground(green)
 	t.styleOK = lipgloss.NewStyle().Foreground(green)
 	t.styleErr = lipgloss.NewStyle().Foreground(red)

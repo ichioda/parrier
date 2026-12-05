@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,7 +93,7 @@ func TestRunningLayoutFits(t *testing.T) {
 			if !strings.Contains(out, "◉ lead") {
 				t.Fatalf("%dx%d: rail missing:\n%s", w, h, out)
 			}
-			if !strings.Contains(out, "● live") || !strings.Contains(out, " run ") {
+			if !strings.Contains(out, "● example.com") || strings.Contains(out, "● live") || !strings.Contains(out, "✓ run") {
 				t.Fatalf("%dx%d: header/transcript missing:\n%s", w, h, out)
 			}
 		}
@@ -335,7 +336,7 @@ func TestWelcomeLaunchesRunningScreen(t *testing.T) {
 	}
 	m.running.skipReveal()
 	out := stripANSI(m.View().Content)
-	for _, want := range []string{"● live", "◉ lead", "Recon starts with the login endpoint."} {
+	for _, want := range []string{"● example.com", "◉ lead", "Recon starts with the login endpoint."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("running view missing %q:\n%s", want, out)
 		}
@@ -384,7 +385,7 @@ func TestRunningScreenWithRealChild(t *testing.T) {
 	})
 	r.skipReveal()
 	out := stripANSI(r.render())
-	for _, want := range []string{"● live", "frida spawn hook", "▌ ▲ HIGH · lead", "▌ Exported activity is unprotected"} {
+	for _, want := range []string{"● https://staging.example.com", "frida spawn hook", "▌ ▲ HIGH · lead", "▌ Exported activity is unprotected"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("live view missing %q:\n%s", want, out)
 		}
@@ -773,6 +774,8 @@ func teaKey(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
 	case "ctrl+l":
 		return tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl}
+	case "ctrl+y":
+		return tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}
 	case "pgup":
 		return tea.KeyPressMsg{Code: tea.KeyPgUp}
 	case "pgdown":
@@ -817,7 +820,7 @@ func TestRunningPromptBoxWrapsAndGrows(t *testing.T) {
 		if len(rows) != h {
 			t.Fatalf("%dx%d: render is %d rows, want exactly %d", 100, h, len(rows), h)
 		}
-		if !strings.Contains(rows[h-1], "enter send") {
+		if !strings.Contains(rows[h-1], "⏎ send") {
 			t.Fatalf("%dx%d: hint row pushed off screen: %q", 100, h, rows[h-1])
 		}
 
@@ -834,7 +837,7 @@ func TestRunningPromptBoxWrapsAndGrows(t *testing.T) {
 		if got := r.ta.Height(); got != 1 || r.bodyH != body {
 			t.Fatalf("%dx%d: after send box = %d rows, body = %d, want 1 / %d", 100, h, got, r.bodyH, body)
 		}
-		if rows := strings.Split(stripANSI(r.render()), "\n"); !strings.Contains(rows[h-1], "enter send") {
+		if rows := strings.Split(stripANSI(r.render()), "\n"); !strings.Contains(rows[h-1], "⏎ send") {
 			t.Fatalf("%dx%d: hint row moved after send: %q", 100, h, rows[h-1])
 		}
 	}
@@ -1095,9 +1098,10 @@ func TestTranscriptScrollKeys(t *testing.T) {
 		t.Fatalf("follow pill missing while detached:\n%s", out)
 	}
 
+	beforeDown := r.vp.YOffset()
 	r.Update(teaKey("pgdown"))
-	if got := r.vp.YOffset(); got != bottom-page {
-		t.Fatalf("pgdown: offset %d, want %d", got, bottom-page)
+	if got := r.vp.YOffset(); got != beforeDown+r.vp.Height() {
+		t.Fatalf("pgdown: offset %d, want %d", got, beforeDown+r.vp.Height())
 	}
 	r.Update(teaKey("end"))
 	if !r.follow || r.unread != 0 || !r.vp.AtBottom() {
@@ -1243,17 +1247,16 @@ func TestArrowKeysFollowTheFocusStop(t *testing.T) {
 	}
 }
 
-// The running footer is five items and nothing else: the chords that moved into
-// the keymap (ctrl+p pause, ctrl+a rail, pgup/pgdn) stay out of it; starting a
-// parallel run is in it, because nothing else on screen says it is possible.
+// The running footer is concise and non-redundant: chords that live in `?` stay
+// out of it.
 func TestRunningFooterStrings(t *testing.T) {
-	if runFooter != "enter send · esc interrupt · ctrl+s stop · ctrl+w new run · ? keys" {
+	if runFooter != "⏎ send  ·  esc interrupt  ·  ^s stop  ·  ? keys" {
 		t.Fatalf("runFooter = %q", runFooter)
 	}
-	if n := strings.Count(runFooter, "·") + 1; n > 5 {
-		t.Fatalf("footer has %d items, want at most five: %q", n, runFooter)
+	if n := strings.Count(runFooter, "·") + 1; n > 4 {
+		t.Fatalf("footer has %d items, want at most four: %q", n, runFooter)
 	}
-	for _, banned := range []string{"ctrl+p", "ctrl+a", "ctrl+c", "tab panes", "ctrl+s stop (confirm)"} {
+	for _, banned := range []string{"ctrl+p", "ctrl+a", "ctrl+c", "ctrl+w", "tab panes", "ctrl+s stop (confirm)"} {
 		if strings.Contains(runFooter, banned) {
 			t.Fatalf("footer still advertises %q: %q", banned, runFooter)
 		}
@@ -1878,9 +1881,9 @@ func TestRedrawIntegratedTickerDividerMergedStatusAndTitledBox(t *testing.T) {
 			t.Fatalf("%dx%d: ticker row missing notice or ! log: %q", w, h, lines[1])
 		}
 
-		// 2. Hit rects align truthfully with transcript, rail, and titled prompt box.
-		if !strings.Contains(frame, "AGENTS") {
-			t.Fatalf("%dx%d: AGENTS rail header missing", w, h)
+		// 2. Hit rects align truthfully with transcript, rail, and borderless hairline composer.
+		if !strings.Contains(frame, "agents") || strings.Contains(plain, "AGENTS") {
+			t.Fatalf("%dx%d: lowercase agents rail header wrong", w, h)
 		}
 		railRect, ok := r.hits.find(hitRailRow + "1")
 		if !ok || railRect.x != w-railW || railRect.w != railW {
@@ -1890,16 +1893,30 @@ func TestRedrawIntegratedTickerDividerMergedStatusAndTitledBox(t *testing.T) {
 			t.Fatalf("%dx%d: transcript hit width = %d, want %d", w, h, tx.w, w-railW-3)
 		}
 
-		// 3. Titled prompt box: lead default, recon when filtered, ⚠ decision when waiting.
-		if !strings.Contains(plain, "╭─ lead ─") {
-			t.Fatalf("%dx%d: prompt box missing lead title:\n%s", w, h, plain)
+		// 3. Borderless hairline composer: horizontal hairline with ┴ aligned to │/┬,
+		// no rounded prompt box, and `lead › ` prefix (plus 2 reclaimed body rows).
+		if strings.Contains(plain, "╭─ lead") || strings.Contains(plain, "╰─") {
+			t.Fatalf("%dx%d: old rounded prompt box survived:\n%s", w, h, plain)
+		}
+		if !strings.Contains(plain, "lead › ") {
+			t.Fatalf("%dx%d: composer missing 'lead › ' prefix:\n%s", w, h, plain)
+		}
+		if strings.Contains(plain, "lead › ›") {
+			t.Fatalf("%dx%d: double prompt glyph in composer:\n%s", w, h, plain)
+		}
+		if got := ansi.Cut(lines[h-3], divX, divX+1); got != "┴" {
+			t.Fatalf("%dx%d: hairline col %d = %q, want ┴\n%s", w, h, divX, got, lines[h-3])
+		}
+		if r.bodyH != h-5 {
+			t.Fatalf("%dx%d: bodyH = %d, want %d (2 rows reclaimed from rounded box + idle status)", w, h, r.bodyH, h-5)
 		}
 		prect, ok := r.hits.find(hitPrompt)
-		if !ok || prect.x != 2 || prect.w != w-6 {
-			t.Fatalf("%dx%d: hitPrompt = %+v, want x=2 w=%d", w, h, prect, w-6)
+		if !ok || prect.x != 0 || prect.w != w || prect.y != h-2 {
+			t.Fatalf("%dx%d: hitPrompt = %+v, want x=0 y=%d w=%d", w, h, prect, h-2, w)
 		}
 
-		// Filtered chat + unread pill share the single merged status row without shifting layout.
+		// Filtered chat + unread pill share the single merged status row without shifting layout,
+		// without repeating `← recon · esc lead` or `tab · [ ] tabs · o open`.
 		r.agentFilter = "recon"
 		r.render()
 		r.Update(teaKey("pgup"))
@@ -1908,11 +1925,23 @@ func TestRedrawIntegratedTickerDividerMergedStatusAndTitledBox(t *testing.T) {
 		if len(strings.Split(filtered, "\n")) != h {
 			t.Fatalf("%dx%d: filtered+pill changed frame height", w, h)
 		}
-		if !strings.Contains(filtered, "← recon · esc lead") || !strings.Contains(filtered, "new events  ⏎") {
-			t.Fatalf("%dx%d: merged status row missing filter/pill:\n%s", w, h, filtered)
+		if strings.Contains(filtered, "← recon · esc lead") {
+			t.Fatalf("%dx%d: status row repeated agent filter navigation:\n%s", w, h, filtered)
 		}
-		if !strings.Contains(filtered, "╭─ recon ─") {
-			t.Fatalf("%dx%d: filtered prompt box missing recon title:\n%s", w, h, filtered)
+		if strings.Contains(filtered, "tab · [ ] tabs") || strings.Contains(filtered, "o open") {
+			t.Fatalf("%dx%d: rail showed floating key hint:\n%s", w, h, filtered)
+		}
+		if !strings.Contains(filtered, "◷ recon thinking") || !strings.Contains(filtered, "new events  ⏎") {
+			t.Fatalf("%dx%d: merged status row missing thinking/pill:\n%s", w, h, filtered)
+		}
+		if strings.Count(filtered, "◷ recon thinking") != 1 {
+			t.Fatalf("%dx%d: recon thinking duplicated on screen:\n%s", w, h, filtered)
+		}
+		if !strings.Contains(filtered, "recon › ") {
+			t.Fatalf("%dx%d: filtered composer missing 'recon › ' prefix:\n%s", w, h, filtered)
+		}
+		if !strings.Contains(filtered, "⏎ send  ·  esc lead  ·  x pause  ·  ? keys") {
+			t.Fatalf("%dx%d: agent chat footer wrong:\n%s", w, h, filtered)
 		}
 		pillRect, ok := r.hits.find(hitPill)
 		if !ok || pillRect.x+pillRect.w != w {
@@ -1934,13 +1963,13 @@ func TestRedrawIntegratedTickerDividerMergedStatusAndTitledBox(t *testing.T) {
 			t.Fatalf("%dx%d: option banner cut hints or wrong width: %q", w, h, optBanner)
 		}
 
-		// Waiting decision switches prompt box title to ⚠ decision.
+		// Waiting decision switches composer prefix to `⚠ decision › `.
 		applyDecision(t, r, &events.Event{
 			Type: "decision_requested", ID: "op-9", Agent: "lead", Tool: "exec_command", Question: longQ, Risk: "high",
 		}, 1000)
 		decFrame := r.render()
-		if !strings.Contains(stripANSI(decFrame), "╭─ ⚠ decision ─") {
-			t.Fatalf("%dx%d: waiting decision prompt box title missing:\n%s", w, h, stripANSI(decFrame))
+		if !strings.Contains(stripANSI(decFrame), "⚠ decision › ") {
+			t.Fatalf("%dx%d: waiting decision composer prefix missing:\n%s", w, h, stripANSI(decFrame))
 		}
 		assertNoNonCaretBackgroundSGR(t, decFrame, r)
 	}
@@ -1958,5 +1987,146 @@ func assertNoNonCaretBackgroundSGR(t *testing.T, frame string, r *runScreen) {
 			continue
 		}
 		t.Fatalf("row %d emitted background SGR %v outside prompt caret: %q", y, hits, line)
+	}
+}
+
+// tickerRow must never exceed r.w (causing `! log` to wrap onto a second line),
+// and must omit any stray `⌁` when there is no active ticker notice.
+func TestTickerRowExactWidthAndNoStrayGlyph(t *testing.T) {
+	for _, w := range []int{20, 60, 99, 100, 120, 140} {
+		r := runningFixture(t, w, 24, events.NewRunStarted("run-x", "example.com", "m", "high", 0))
+		r.render()
+		idle := ansi.Strip(r.tickerRow(time.Now()))
+		if got := ansi.StringWidth(idle); got != w {
+			t.Fatalf("w=%d idle tickerRow width = %d, want %d: %q", w, got, w, idle)
+		}
+		if strings.Contains(idle, "⌁") {
+			t.Fatalf("w=%d idle tickerRow drew stray ⌁: %q", w, idle)
+		}
+		if !strings.HasSuffix(idle, "! log") {
+			t.Fatalf("w=%d idle tickerRow missing ! log suffix: %q", w, idle)
+		}
+
+		// With a long/wide notice active, width still equals w and ! log stays flush right.
+		r.notice(strings.Repeat("sandbox-warning-⚡ ", 10))
+		r.trackTicker(r.feed(r.snapshot()), time.Now())
+		active := ansi.Strip(r.tickerRow(r.tickerAt))
+		if got := ansi.StringWidth(active); got != w {
+			t.Fatalf("w=%d active tickerRow width = %d, want %d: %q", w, got, w, active)
+		}
+		if !strings.HasPrefix(active, "⌁ ") || !strings.HasSuffix(active, "! log") {
+			t.Fatalf("w=%d active tickerRow missing ⌁ or ! log: %q", w, active)
+		}
+
+		// After tickerFade, ⌁ disappears again.
+		faded := ansi.Strip(r.tickerRow(r.tickerAt.Add(tickerFade + time.Second)))
+		if got := ansi.StringWidth(faded); got != w || strings.Contains(faded, "⌁") || !strings.HasSuffix(faded, "! log") {
+			t.Fatalf("w=%d faded tickerRow = %q (w=%d)", w, faded, got)
+		}
+	}
+}
+
+func TestThoughtFoldClickAndKeyOnRunScreen(t *testing.T) {
+	r := runningFixture(t, 120, 30,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentThought("lead", "First sentence of reasoning about the target.\nSecond distinct reasoning paragraph that stays hidden until expanded.\nThird reasoning paragraph."),
+		events.NewAgentMessage("lead", "proceeding with recon"),
+	)
+	r.skipReveal()
+	collapsed := r.render()
+	assertNoNonCaretBackgroundSGR(t, collapsed, r)
+	if !strings.Contains(stripANSI(collapsed), "  · First sentence") || !strings.Contains(stripANSI(collapsed), "3L ⌄") || strings.Contains(stripANSI(collapsed), "Second distinct reasoning") {
+		t.Fatalf("thought should start collapsed:\n%s", stripANSI(collapsed))
+	}
+
+	var thRect hitRect
+	for _, h := range r.hits.rects {
+		if i, ok := hitIndex(h.id, hitTxLine); ok && i < len(r.lineKeys) && strings.HasPrefix(r.lineKeys[i], thoughtKeyPrefix) {
+			thRect = h
+			break
+		}
+	}
+	if thRect.id == "" {
+		t.Fatal("no clickable hit rect for collapsed thought row")
+	}
+
+	r.Update(clickAt(thRect.x+2, thRect.y))
+	expanded := r.render()
+	assertNoNonCaretBackgroundSGR(t, expanded, r)
+	plainExp := stripANSI(expanded)
+	for _, want := range []string{"  ▾ thought", "⌃", "  │ ", "  ╰ ", "Second distinct reasoning"} {
+		if !strings.Contains(plainExp, want) {
+			t.Fatalf("expanded thought missing %q:\n%s", want, plainExp)
+		}
+	}
+
+	// Pressing enter on the focused transcript line collapses it again.
+	r.Update(teaKey("enter"))
+	again := stripANSI(r.render())
+	if strings.Contains(again, "Second distinct reasoning") {
+		t.Fatalf("enter did not collapse expanded thought:\n%s", again)
+	}
+}
+
+func TestCtrlYYankAndMouseToggle(t *testing.T) {
+	restore := writeClipboard
+	writeClipboard = func(text string) error {
+		return fmt.Errorf("missing clipboard: %w", exec.ErrNotFound)
+	}
+	defer func() { writeClipboard = restore }()
+
+	r := runningFixture(t, 120, 30,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentMessage("lead", "First assistant answer."),
+		events.NewFinding(events.FindingRecorded{
+			ID: "vuln-1", Title: "Exposed token endpoint", Evidence: "HTTP 200 /oauth/debug",
+			Severity: "high", AgentName: "lead",
+		}),
+	)
+	r.skipReveal()
+	r.render()
+
+	// 1. No active selection, latest item in view is a finding -> yanks title + evidence via OSC 52.
+	cmd := r.Update(teaKey("ctrl+y"))
+	drainCopyCmd(t, r, cmd, "Exposed token endpoint\nHTTP 200 /oauth/debug")
+	if out := stripANSI(r.render()); !strings.Contains(out, "copied 2 lines") {
+		t.Fatalf("status row missing copied confirmation:\n%s", out)
+	}
+
+	// 2. When latest item in view is an assistant message -> yanks that message.
+	appendEvent(t, r, 10, events.NewAgentMessage("lead", "Confirmed auth bypass on /oauth/debug."))
+	r.poll(true)
+	r.skipReveal()
+	r.render()
+	cmd = r.Update(teaKey("ctrl+y"))
+	drainCopyCmd(t, r, cmd, "Confirmed auth bypass on /oauth/debug.")
+
+	// 3. When a transcript selection is active -> ctrl+y copies the selection.
+	r.sel = transcriptSel{active: true, from: 0, to: 1}
+	wantSel := r.selText(0, 1)
+	cmd = r.Update(teaKey("ctrl+y"))
+	drainCopyCmd(t, r, cmd, wantSel)
+
+	// 4. `/mouse` and `m` (transcript focused) toggle MouseMode without hijacking typing in prompt.
+	if v := r.View(); v.MouseMode != tea.MouseModeAllMotion {
+		t.Fatalf("initial MouseMode = %v, want MouseModeAllMotion", v.MouseMode)
+	}
+	r.ta.SetValue("milk")
+	r.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if r.mouseOff || r.ta.Value() != "milkm" {
+		t.Fatalf("typing 'm' in input pane toggled mouseOff=%v draft=%q", r.mouseOff, r.ta.Value())
+	}
+	r.ta.SetValue("/mouse")
+	r.Update(teaKey("enter"))
+	if !r.mouseOff || r.View().MouseMode != tea.MouseModeNone {
+		t.Fatalf("/mouse did not disable mouse capture: mouseOff=%v mode=%v", r.mouseOff, r.View().MouseMode)
+	}
+	r.focus = paneTranscript
+	r.applyFocus()
+	r.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if r.mouseOff || r.View().MouseMode != tea.MouseModeAllMotion {
+		t.Fatalf("m in transcript pane did not restore mouse capture: mouseOff=%v mode=%v", r.mouseOff, r.View().MouseMode)
 	}
 }

@@ -9,6 +9,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -101,10 +102,26 @@ func (r *runScreen) selExtend(x, y int) bool {
 	return true
 }
 
+// copyTextCmd emits OSC 52 via Bubble Tea v2 and runs the best-effort local
+// pasteboard command. Missing local binaries (exec.ErrNotFound, e.g. inside a
+// container) are ignored since OSC 52 already wrote to the host terminal.
+func copyTextCmd(text string, lines int) tea.Cmd {
+	return tea.Batch(
+		tea.SetClipboard(text),
+		func() tea.Msg {
+			err := writeClipboard(text)
+			if errors.Is(err, exec.ErrNotFound) {
+				err = nil
+			}
+			return selCopiedMsg{n: lines, err: err}
+		},
+	)
+}
+
 // selFinish ends the drag on release. A release that never left the press
-// cell — or never crossed into a second line — was a click: the press already
-// ran the normal click path, so the highlight just drops. A real selection
-// copies the joined plain text and stays highlighted until the next press.
+// cell was a click: the press already ran the normal click path, so the
+// highlight just drops. Any drag — including a horizontal drag on a single
+// line — copies the joined plain text and stays highlighted until the next press.
 func (r *runScreen) selFinish(msg tea.MouseReleaseMsg) tea.Cmd {
 	wasDragging := r.sel.dragging
 	r.sel.dragging = false
@@ -115,7 +132,7 @@ func (r *runScreen) selFinish(msg tea.MouseReleaseMsg) tea.Cmd {
 	if to < from {
 		from, to = to, from
 	}
-	if to-from < 1 || (msg.X == r.sel.pressX && msg.Y == r.sel.pressY) {
+	if msg.X == r.sel.pressX && msg.Y == r.sel.pressY {
 		r.sel = transcriptSel{}
 		return nil
 	}
@@ -125,9 +142,7 @@ func (r *runScreen) selFinish(msg tea.MouseReleaseMsg) tea.Cmd {
 		r.sel = transcriptSel{}
 		return nil
 	}
-	return func() tea.Msg {
-		return selCopiedMsg{n: to - from + 1, err: writeClipboard(text)}
-	}
+	return copyTextCmd(text, to-from+1)
 }
 
 // selText joins the selected content lines as plain text: styled rows are
@@ -157,13 +172,15 @@ func (r *runScreen) underlineSelection(text []string) {
 	}
 }
 
-// onSelCopied reports the release's clipboard result: an honest failure line
-// or the transient copied notice. It rides the machinery ticker, which is
-// this screen's transient notice surface.
+// onSelCopied reports the clipboard result via both the machinery ticker and
+// a short-lived status row confirmation.
 func (r *runScreen) onSelCopied(msg selCopiedMsg) {
 	if msg.err != nil {
 		r.notice("copy failed: " + msg.err.Error())
 		return
 	}
-	r.notice(fmt.Sprintf("copied %s", plural(msg.n, "line", "lines")))
+	label := fmt.Sprintf("copied %s", plural(msg.n, "line", "lines"))
+	r.notice(label)
+	r.copiedMsg = label
+	r.copiedUntil = time.Now().Add(2 * time.Second)
 }

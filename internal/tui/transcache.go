@@ -52,10 +52,11 @@ const transcriptAnimMS = 250
 // true when the text was rebuilt, so the caller pushes it into the viewport;
 // on a hit the viewport already holds these exact lines.
 func (r *runScreen) renderTranscriptCached(snap Snapshot, opt renderOpts, now time.Time) (text []string, fresh bool) {
-	// Spinner glyphs and elapsed clocks move only while a call is in flight or
-	// a chat's thinking tail is shown. Otherwise frame and time stay out of the
-	// key, so idle ticks are cache hits.
-	anim := len(snap.InFlight) > 0 || (opt.ViewAgent != "" && !opt.Settled)
+	// Spinner glyphs and elapsed clocks inside the transcript move only while a
+	// tool call is in flight (agent thinking lives in the status row above the
+	// composer). Otherwise frame and time stay out of the key, so idle ticks
+	// are cache hits.
+	anim := len(snap.InFlight) > 0
 	k := transcriptKey{
 		stateID:     snap.StateID,
 		ver:         snap.Ver,

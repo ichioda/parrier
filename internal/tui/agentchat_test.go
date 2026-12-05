@@ -114,10 +114,10 @@ func TestAgentChatFooterAndPlaceholder(t *testing.T) {
 		t.Fatalf("agentFilter = %q", r.agentFilter)
 	}
 	out := stripANSI(r.render())
-	if r.ta.Placeholder != "message recon…" {
+	if r.ta.Placeholder != "message this agent…" {
 		t.Fatalf("placeholder = %q", r.ta.Placeholder)
 	}
-	want := "enter sends to recon · x pause agent · esc back to lead · ? keys"
+	want := "⏎ send  ·  esc lead  ·  x pause  ·  ? keys"
 	if r.hint() != want || !strings.Contains(out, want) {
 		t.Fatalf("hint = %q\n%s", r.hint(), out)
 	}

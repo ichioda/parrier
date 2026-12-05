@@ -86,7 +86,7 @@ func TestReplayBuildsTranscriptFromDisk(t *testing.T) {
 	for _, want := range []string{
 		"◉ lead",
 		"Recon starts with the login endpoint.",
-		"▸ run", // exec_command, as an action
+		"✓ run", // exec_command, as an action
 		// The collapsed row is action + duration + verdict; the summary and
 		// the args live in the fold (TestReplayExpandToolRow).
 		"IDOR on /api/orders",
@@ -157,7 +157,7 @@ func TestReplayLaneParity(t *testing.T) {
 
 	// And the rail is really drawn on a replay, not just modelled.
 	out := stripANSI(replay.render())
-	if !strings.Contains(out, railGlyph+" ◉ lead · orchestrator") {
+	if !strings.Contains(out, railGlyph+" ◉ lead") {
 		t.Fatalf("the replay has no rail:%s%s", "\n", out)
 	}
 	// The pill and the prompt box stay out of a replay; the caret stays with the
@@ -172,7 +172,7 @@ func TestReplayLaneParity(t *testing.T) {
 func TestReplayHeaderTagged(t *testing.T) {
 	r := replayScreen(t, replayDir(t, "completed", finishedEvents(t)...))
 	header := strings.Split(stripANSI(r.render()), "\n")[0]
-	for _, want := range []string{"completed", replayTag, "$0.42", "/ $10.00", "tok"} {
+	for _, want := range []string{"● done", replayTag, "$0.42", "/ $10.00", "0t"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("header %q missing %q", header, want)
 		}

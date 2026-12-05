@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"fmt"
+	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,11 +13,54 @@ import (
 	"parrier/internal/events"
 )
 
+// drainCopyCmd executes a copy command (which may batch tea.SetClipboard and
+// writeClipboard -> selCopiedMsg), asserts that OSC 52 SetClipboard was emitted
+// for wantOSC52, and routes selCopiedMsg back into r.Update.
+func drainCopyCmd(t *testing.T, r *runScreen, cmd tea.Cmd, wantOSC52 string) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected non-nil copy command")
+	}
+	var sawOSC52 bool
+	var sawCopied bool
+	wantClipMsg := tea.SetClipboard(wantOSC52)()
+	var run func(c tea.Cmd)
+	run = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if msg == nil {
+			return
+		}
+		switch m := msg.(type) {
+		case tea.BatchMsg:
+			for _, sub := range m {
+				run(sub)
+			}
+		case selCopiedMsg:
+			sawCopied = true
+			r.Update(m)
+		default:
+			if reflect.DeepEqual(msg, wantClipMsg) {
+				sawOSC52 = true
+			}
+		}
+	}
+	run(cmd)
+	if !sawOSC52 {
+		t.Fatalf("copy command did not emit tea.SetClipboard(%q)", wantOSC52)
+	}
+	if !sawCopied {
+		t.Fatal("copy command did not emit selCopiedMsg")
+	}
+}
+
 // TestSelDragCopiesPlainText pins the whole drag → clipboard path end to end
 // (frame-cell → content-line mapping included): press anchors, motion
 // extends, release copies the joined ANSI-stripped text through the seam and
-// lands the copied notice; a same-cell release stays a normal click, and a
-// press elsewhere clears the highlight.
+// OSC 52 and lands the copied notice; a same-cell release stays a normal click,
+// and a press elsewhere clears the highlight.
 func TestSelDragCopiesPlainText(t *testing.T) {
 	r := runningFixture(t, 120, 34, events.NewRunStarted("run-x", "example.com", "m", "high", 0))
 	r.lineMeta = []Line{
@@ -43,19 +89,11 @@ func TestSelDragCopiesPlainText(t *testing.T) {
 		t.Fatalf("motion must extend the head to line 2, got %d", r.sel.to)
 	}
 	cmd := r.Update(tea.MouseReleaseMsg{X: 10, Y: 7, Button: tea.MouseLeft})
-	if cmd == nil {
-		t.Fatal("release must return the copy command")
-	}
+	want := "red op tail\nplain middle\n  bold end"
+	drainCopyCmd(t, r, cmd, want)
 	if !r.sel.active || r.sel.dragging {
 		t.Fatalf("the highlight must survive the release until the next press: %+v", r.sel)
 	}
-	// Route the copy result back: the seam records the text, the notice the feed.
-	if msg := cmd(); msg == nil {
-		t.Fatal("the copy command must produce a result message")
-	} else {
-		r.Update(msg)
-	}
-	want := "red op tail\nplain middle\n  bold end"
 	if got != want {
 		t.Fatalf("copied %q, want %q", got, want)
 	}
@@ -85,5 +123,40 @@ func TestSelDragCopiesPlainText(t *testing.T) {
 	}
 	if got != "" {
 		t.Fatalf("a plain click must not copy, copied %q", got)
+	}
+}
+
+// Dragging horizontally on a single line copies that line via OSC 52 even when
+// local clipboard binaries (wl-copy/pbcopy/clip) are missing inside a container.
+func TestSelSingleLineDragAndOSC52WithoutLocalBinary(t *testing.T) {
+	r := runningFixture(t, 120, 34, events.NewRunStarted("run-x", "example.com", "m", "high", 0))
+	r.lineMeta = []Line{
+		{Text: "  \x1b[32m✓\x1b[0m \x1b[1mGET\x1b[0m  https://api.example.com/secret"},
+	}
+	r.rowLine = []int{0}
+	r.hits.reset()
+	r.hits.add(hitTxLine+"0", 0, 5, 100, 1)
+
+	restore := writeClipboard
+	writeClipboard = func(text string) error {
+		return fmt.Errorf("missing clipboard binary: %w", exec.ErrNotFound)
+	}
+	defer func() { writeClipboard = restore }()
+
+	r.Update(tea.MouseClickMsg{X: 4, Y: 5, Button: tea.MouseLeft})
+	r.Update(tea.MouseMotionMsg{X: 35, Y: 5})
+	cmd := r.Update(tea.MouseReleaseMsg{X: 35, Y: 5, Button: tea.MouseLeft})
+	want := "  ✓ GET  https://api.example.com/secret"
+	drainCopyCmd(t, r, cmd, want)
+
+	if !r.sel.active || r.sel.from != 0 || r.sel.to != 0 {
+		t.Fatalf("single-line selection state = %+v, want active 0..0", r.sel)
+	}
+	if n := len(r.notices); n == 0 || r.notices[n-1].Text != "copied 1 line" {
+		t.Fatalf("expected clean 'copied 1 line' notice without wl-copy error, got %+v", r.notices)
+	}
+	out := stripANSI(r.render())
+	if !strings.Contains(out, "copied 1 line") {
+		t.Fatalf("status row missing 'copied 1 line' confirmation:\n%s", out)
 	}
 }

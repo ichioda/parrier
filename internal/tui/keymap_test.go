@@ -69,7 +69,7 @@ func TestKeymapOverlayOpenFilterFoldClose(t *testing.T) {
 		t.Fatalf("overlay is not the keymap:\n%s", out)
 	}
 	// The panes behind it are gone: the overlay is the whole frame.
-	if strings.Contains(out, "agents") || strings.Contains(out, "enter send") {
+	if strings.Contains(out, "agents") || strings.Contains(out, "⏎ send") {
 		t.Fatalf("the running screen is still drawn behind the overlay:\n%s", out)
 	}
 

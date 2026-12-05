@@ -89,7 +89,7 @@ func TestTranscriptGrammar(t *testing.T) {
 	dump := plainText(lines)
 
 	for _, want := range []string{
-		"◉ lead · orchestrator",
+		"◉ lead",
 		"Starting on the login flow.",
 		"frida spawn hook",
 		"▌ ▲ CRITICAL · lead",
@@ -291,15 +291,18 @@ func TestToolTiers(t *testing.T) {
 		}
 	}
 
-	// Collapsed: `▸ action           duration ✓` — the tool as a phrase with right-aligned metadata.
+	// Collapsed: `  ✓ action           duration` — status glyph on left, timing right-aligned.
 	collapsed := ansi.Strip(byKey["t0"].Text)
-	if !strings.HasPrefix(collapsed, " ▸ frida spawn hook") || !strings.HasSuffix(collapsed, "4.2s ✓") || ansi.StringWidth(collapsed) != 98 {
-		t.Fatalf("collapsed tier = %q (w=%d), want ` ▸ frida spawn hook … 4.2s ✓` right-aligned at 98", collapsed, ansi.StringWidth(collapsed))
+	if !strings.HasPrefix(collapsed, "  ✓ frida spawn hook") || !strings.HasSuffix(collapsed, "4.2s") || ansi.StringWidth(collapsed) != 98 {
+		t.Fatalf("collapsed tier = %q (w=%d), want `  ✓ frida spawn hook … 4.2s` right-aligned at 98", collapsed, ansi.StringWidth(collapsed))
+	}
+	if strings.HasSuffix(collapsed, "✓") {
+		t.Fatalf("collapsed tool row should not put status glyph on right: %q", collapsed)
 	}
 
 	// Active: spinner, name, right-aligned ticking elapsed.
 	active := ansi.Strip(byKey["t1"].Text)
-	if !strings.HasPrefix(active, " "+spinFrame(1)+" run") || !strings.HasSuffix(active, "7.0s") || ansi.StringWidth(active) != 98 {
+	if !strings.HasPrefix(active, "  "+spinFrame(1)+" run") || !strings.HasSuffix(active, "7.0s") || ansi.StringWidth(active) != 98 {
 		t.Fatalf("active tier = %q (w=%d), want spinner + verb on left and 7.0s right-aligned at 98", active, ansi.StringWidth(active))
 	}
 
@@ -408,7 +411,8 @@ func TestRevealProgresses(t *testing.T) {
 	}
 }
 
-// Header fields: status word, model, cost/cap, turns, run name, budget bar.
+// Header fields: pulsing dot (no `live` word while live), status word when not
+// live, target, compact right telemetry, budget bar.
 func TestHeaderFields(t *testing.T) {
 	snap := Snapshot{
 		RunID:  "uncrackable3",
@@ -420,42 +424,50 @@ func TestHeaderFields(t *testing.T) {
 	}
 	lines := renderHeader(snap, newTheme(true), renderOpts{Width: 140, BudgetShown: 0.21, MaxTurns: 150})
 	dump := ansi.Strip(strings.Join(lines, "\n"))
-	for _, want := range []string{"● live", "deepseek-chat", "$0.21 / $10.00", "tok", "uncrackable3"} {
+	if strings.Contains(dump, "live") {
+		t.Fatalf("live header must omit 'live' word:\n%s", dump)
+	}
+	for _, want := range []string{"● uncrackable3", "deepseek-chat", "$0.21 / $10.00", "29/150t", "0"} {
 		if !strings.Contains(dump, want) {
 			t.Fatalf("header missing %q:\n%s", want, dump)
 		}
+	}
+	if strings.Contains(dump, "tok") || strings.Contains(dump, "turns") || strings.Contains(dump, "▏") {
+		t.Fatalf("header kept old verbose telemetry:\n%s", dump)
 	}
 	if len(lines) != 1 || !strings.Contains(ansi.Strip(lines[0]), "2%") {
 		t.Fatalf("budget meter = %#v, want one row with an inline 2%% meter", lines)
 	}
 
-	// No cap known: no bar row, and the cost line says unbudgeted.
+	// No cap known with spend > 0: no bar row, keeps $0.42 without unbudgeted noise.
 	noCap := renderHeader(Snapshot{Status: events.StatusLive}, newTheme(true), renderOpts{Width: 120, BudgetShown: 0.42})
-	if len(noCap) != 1 || !strings.Contains(ansi.Strip(noCap[0]), "$0.42 · unbudgeted") {
-		t.Fatalf("uncapped header = %#v, want one row with the unbudgeted cost", noCap)
+	if len(noCap) != 1 || !strings.Contains(ansi.Strip(noCap[0]), "$0.42") || strings.Contains(ansi.Strip(noCap[0]), "unbudgeted") {
+		t.Fatalf("uncapped header = %#v, want one row with $0.42 and no unbudgeted noise", noCap)
 	}
 
-	// Status transitions recolor in one frame: the word changes, nothing tweens.
+	// Status transitions recolor in one frame: non-live states show their status word.
 	for _, c := range []struct{ status, finish, want string }{
 		{events.StatusPaused, "", "● paused"},
 		{"interrupted", "", "● interrupted"},
-		{"completed", "", "● completed"},
-		{events.StatusExitedErr, "", "exited error"},
-		{events.FinishSeized, events.FinishSeized, "stopped"},
+		{"seizing", "", "● seizing"},
+		{events.StatusStopped, "", "● stopped"},
+		{"completed", "", "● done"},
+		{events.StatusExitedErr, "", "● error"},
+		{events.FinishSeized, events.FinishSeized, "● stopped"},
 	} {
-		s := Snapshot{Status: c.status, FinishStatus: c.finish}
+		s := Snapshot{Status: c.status, FinishStatus: c.finish, Target: "android://app"}
 		got := ansi.Strip(renderHeader(s, newTheme(true), renderOpts{Width: 100})[0])
-		if !strings.Contains(got, c.want) {
-			t.Fatalf("status %q rendered %q, want %q", c.status, got, c.want)
+		if !strings.Contains(got, c.want+"  android://app") {
+			t.Fatalf("status %q rendered %q, want %q", c.status, got, c.want+"  android://app")
 		}
 	}
 
-	// The live pulse rides the frame counter, on a slow beat.
-	live := Snapshot{Status: events.StatusLive}
+	// The live pulse dot rides the frame counter, on a slow beat.
+	live := Snapshot{Status: events.StatusLive, Target: "android://owasp.mstg.uncrackable3"}
 	a := renderHeader(live, newTheme(true), renderOpts{Frame: 0})[0]
 	b := renderHeader(live, newTheme(true), renderOpts{Frame: 20})[0]
 	if a == b {
-		t.Fatal("live status word does not pulse across frames")
+		t.Fatal("live status dot does not pulse across frames")
 	}
 	paused := Snapshot{Status: events.StatusPaused}
 	if renderHeader(paused, newTheme(true), renderOpts{Frame: 0})[0] ==
@@ -614,8 +626,8 @@ func TestHeaderDoesNotDoubleCountCachedTokens(t *testing.T) {
 		Name: "lead", Kind: KindLead, InputTokens: 120_000,
 		CachedInputTokens: 80_000, OutputTokens: 9_000,
 	}}}
-	header := strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 120}), "\n")
-	if !strings.Contains(header, "129.0k tok") || strings.Contains(header, "209.0k tok") {
+	header := stripANSI(strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 120}), "\n"))
+	if !strings.Contains(header, "129.0k") || strings.Contains(header, "209.0k") {
 		t.Fatalf("cached input was double counted: %q", header)
 	}
 }
@@ -651,7 +663,7 @@ func TestTurnsCountLeadOnly(t *testing.T) {
 		events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1), events.NewUsage("recon", 0.1, 10, 1, 0, 0, 1))
 	snap := st.Snapshot()
 	h := stripANSI(strings.Join(renderHeader(snap, newTheme(true), renderOpts{Width: 140, MaxTurns: 150}), "\n"))
-	if !strings.Contains(h, "1/150 turns") {
+	if !strings.Contains(h, "1/150t") {
 		t.Fatalf("header: %s", h)
 	}
 }
@@ -675,7 +687,7 @@ func TestReplayTurnsPlural(t *testing.T) {
 	evs = append(evs[:6], append([]string{eventLine(t, 7, events.NewUsage("lead", 0.1, 10, 1, 0, 0, 1))}, evs[6:]...)...)
 	r := replayScreen(t, replayDir(t, "completed", evs...))
 	header := strings.Split(stripANSI(r.render()), "\n")[0]
-	if !strings.Contains(header, "1 turn") || strings.Contains(header, "1 turns") {
+	if !strings.Contains(header, "· 1t ·") || strings.Contains(header, "turns") {
 		t.Fatalf("header %q", header)
 	}
 }
@@ -706,8 +718,12 @@ func TestTranscriptThinkingTailUsesClock(t *testing.T) {
 		t.Fatalf("Thinking = %v,%v", d, ok)
 	}
 	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
-	if !strings.Contains(dump, "thinking 2m") || strings.Contains(dump, "125s") {
-		t.Fatalf("tail not on clock():\n%s", dump)
+	if strings.Contains(dump, "thinking") {
+		t.Fatalf("transcript must not duplicate thinking row:\n%s", dump)
+	}
+	got := ansi.Strip(agentThinking(snap, newTheme(true), "recon", now))
+	if !strings.Contains(got, "thinking 2m") || strings.Contains(got, "125s") {
+		t.Fatalf("status activity not on clock(): %q", got)
 	}
 }
 
@@ -761,12 +777,13 @@ func TestThoughtAndAnswerOneHeader(t *testing.T) {
 		events.NewAgentMessage("lead", "going with recon"),
 	)
 	dump, _ := renderStr(t, st.Snapshot(), renderOpts{Now: time.Now()})
-	if n := strings.Count(dump, "lead · orchestrator"); n != 1 {
+	if n := strings.Count(dump, "◉ lead"); n != 1 {
 		t.Fatalf("header appears %d times:\n%s", n, dump)
 	}
 }
 
-// Every activity row is `◷ <agent> thinking <clock>`: one row in a worker chat.
+// Every activity row is `◷ <agent> thinking <clock>`: shown ONLY in the
+// status line above the composer (never duplicated inside the transcript).
 func TestActivityRowSingleFormat(t *testing.T) {
 	st := NewEventState()
 	applyEvents(t, st, 1,
@@ -778,8 +795,8 @@ func TestActivityRowSingleFormat(t *testing.T) {
 	snap := st.Snapshot()
 	now := time.Now().Add(12 * time.Second)
 	dump, _ := renderStr(t, snap, renderOpts{ViewAgent: "recon", Now: now})
-	if n := strings.Count(dump, "thinking"); n != 1 || !regexp.MustCompile(`◷ recon thinking 1\d(\.\d)?s\b`).MatchString(dump) {
-		t.Fatalf("want one `◷ recon thinking 12s` row:\n%s", dump)
+	if strings.Contains(dump, "thinking") {
+		t.Fatalf("transcript must not carry a duplicate thinking line:\n%s", dump)
 	}
 	if got := ansi.Strip(agentThinking(snap, newTheme(true), "recon", now)); !regexp.MustCompile(`^◷ recon thinking 1\d(\.\d)?s$`).MatchString(got) {
 		t.Fatalf("agent line = %q", got)
@@ -809,29 +826,48 @@ func TestHeaderLeftRightBalanceAndBudgetBarThresholds(t *testing.T) {
 	if got := ansi.StringWidth(plain); got != 160 {
 		t.Fatalf("wide header width = %d, want 160 (right-aligned): %q", got, plain)
 	}
-	if !strings.HasPrefix(plain, "● live · https://api.example.com") {
+	if !strings.HasPrefix(plain, "● https://api.example.com") {
 		t.Fatalf("left identity group wrong: %q", plain)
 	}
-	if !strings.HasSuffix(plain, "6.0k tok") {
+	if !strings.HasSuffix(plain, "6.0k") {
 		t.Fatalf("right telemetry group not right-aligned: %q", plain)
 	}
-	if !strings.Contains(plain, "full auto") || !strings.Contains(plain, "cov:web-default") || !strings.Contains(plain, "stops when done") {
-		t.Fatalf("header missing left badges: %q", plain)
+	if !strings.Contains(plain, "cov:web-default") {
+		t.Fatalf("header missing cov badge: %q", plain)
+	}
+	if strings.Contains(plain, "full auto") || strings.Contains(plain, "stops when done") || strings.Contains(plain, "live") {
+		t.Fatalf("header kept noisy badges: %q", plain)
 	}
 
-	// At 140 cols with every optional badge on, tier 3 drops whole so turns stay right-aligned.
+	// At 105 cols, tier 3 drops whole (cov + tokens) so turns stay right-aligned.
 	midHdr := ansi.Strip(renderHeader(snap, th, renderOpts{
-		Width: 140, BudgetShown: 2.0, MaxTurns: 50, Auto: true, CoverageProfile: "web-default", StopWhenDone: true,
+		Width: 105, BudgetShown: 2.0, MaxTurns: 50, Auto: true, CoverageProfile: "web-default", StopWhenDone: true,
 	})[0])
-	if ansi.StringWidth(midHdr) != 140 || !strings.HasSuffix(midHdr, "12/50 turns") || strings.Contains(midHdr, "cov:") {
+	if ansi.StringWidth(midHdr) != 105 || !strings.HasSuffix(midHdr, "12/50t") || strings.Contains(midHdr, "cov:") {
 		t.Fatalf("tier-3 drop header = %q", midHdr)
 	}
 
-	// Narrow header with a long target still keeps status and cost visible.
+	// Unbudgeted with $0.00 spent omits cost clutter completely and formats compact telemetry.
+	freeSnap := Snapshot{
+		Target: "android://owasp.mstg.uncrackable3",
+		Model:  "anthropic/claude-haiku-5-5",
+		Status: events.StatusLive,
+		Turns:  4,
+		Agents: []AgentState{{Name: "lead", Kind: KindLead, InputTokens: 300_000, OutputTokens: 31_800}},
+	}
+	freeHdr := ansi.Strip(renderHeader(freeSnap, th, renderOpts{Width: 120})[0])
+	if strings.Contains(freeHdr, "unbudgeted") || strings.Contains(freeHdr, "$0.00") || strings.Contains(freeHdr, "live") {
+		t.Fatalf("header kept clutter: %q", freeHdr)
+	}
+	if !strings.HasPrefix(freeHdr, "● android://owasp.mstg.uncrackable3") || !strings.HasSuffix(freeHdr, "claude-haiku-5-5 · 4t · 331.8k") {
+		t.Fatalf("compact header format wrong: %q", freeHdr)
+	}
+
+	// Narrow header with a long target still keeps status dot and cost visible.
 	longSnap := snap
 	longSnap.Target = "https://" + strings.Repeat("sub.", 15) + "example.com"
 	narrow := ansi.Strip(renderHeader(longSnap, th, renderOpts{Width: 64, BudgetShown: 2.0})[0])
-	if !strings.Contains(narrow, "● live") || !strings.Contains(narrow, "$2.00 / $10.00") {
+	if !strings.HasPrefix(narrow, "● ") || !strings.Contains(narrow, "$2.00 / $10.00") {
 		t.Fatalf("narrow header lost status or cost: %q", narrow)
 	}
 
@@ -874,10 +910,10 @@ func TestRailWidthForAndSelectedPreservesStatusColors(t *testing.T) {
 	}
 	lines := railLines(snap, th, renderOpts{RailWidth: 34, RailSel: 1})
 	if len(lines) < 4 {
-		t.Fatalf("rail lines = %d, want AGENTS + 3 agents", len(lines))
+		t.Fatalf("rail lines = %d, want agents + 3 agents", len(lines))
 	}
-	if ansi.Strip(lines[0].text) != "AGENTS" || lines[0].agent != -1 || lines[0].disc != -1 {
-		t.Fatalf("first rail row = %+v, want inert AGENTS header", lines[0])
+	if ansi.Strip(lines[0].text) != "agents" || lines[0].agent != -1 || lines[0].disc != -1 {
+		t.Fatalf("first rail row = %+v, want inert agents header", lines[0])
 	}
 	selRow := lines[2].text
 	if !strings.HasPrefix(ansi.Strip(selRow), "› ") {
@@ -905,7 +941,7 @@ func TestRailWidthForAndSelectedPreservesStatusColors(t *testing.T) {
 func TestTranscriptRedesignFeatures(t *testing.T) {
 	th := newTheme(true)
 
-	// 1. Agent headers include kind glyph in both comfortable and compact modes.
+	// 1. Agent headers drop role suffixes in both comfortable and compact modes.
 	snapHeaders := Snapshot{
 		Status: events.StatusLive,
 		Agents: []AgentState{
@@ -920,23 +956,25 @@ func TestTranscriptRedesignFeatures(t *testing.T) {
 		},
 	}
 	leadOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80})
-	if !strings.Contains(leadOut, "◉ lead · orchestrator") {
-		t.Fatalf("lead header missing glyph:\n%s", leadOut)
+	if !strings.Contains(leadOut, "◉ lead") || strings.Contains(leadOut, "orchestrator") {
+		t.Fatalf("lead header wrong:\n%s", leadOut)
 	}
 	leadCompact, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, Compact: true})
 	if !strings.Contains(leadCompact, "◉ lead") || strings.Contains(leadCompact, "orchestrator") {
 		t.Fatalf("compact lead header wrong:\n%s", leadCompact)
 	}
 	revOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, ViewAgent: "reviewer"})
-	if !strings.Contains(revOut, "⚖ reviewer · reviewer") {
-		t.Fatalf("reviewer header missing glyph:\n%s", revOut)
+	if !strings.Contains(revOut, "⚖ reviewer") || strings.Contains(revOut, "· reviewer") {
+		t.Fatalf("reviewer header wrong:\n%s", revOut)
 	}
 	workerOut, _ := renderStr(t, snapHeaders, renderOpts{Width: 80, ViewAgent: "recon"})
-	if !strings.Contains(workerOut, "◷ recon · worker") {
-		t.Fatalf("worker header missing glyph:\n%s", workerOut)
+	if !strings.Contains(workerOut, "◷ recon") || strings.Contains(workerOut, "· worker") {
+		t.Fatalf("worker header wrong:\n%s", workerOut)
 	}
 
-	// 2. Reasoning traces carry `┊ ` border prefix and wrap cleanly within contentW.
+	// 2. Settled thoughts collapse by default (`  · <preview…>` + `<N>L ⌄`)
+	//    on LaneTool (no ▎ gutter), expand to `  ▾ thought ... ⌃` with `  │ ` / `  ╰ `,
+	//    and streaming thoughts keep live ` ┊ ` lines.
 	thoughtSnap := Snapshot{
 		Status: events.StatusLive,
 		Timeline: []TimelineItem{
@@ -945,16 +983,52 @@ func TestTranscriptRedesignFeatures(t *testing.T) {
 		},
 	}
 	thoughtDump, thoughtLines := renderStr(t, thoughtSnap, renderOpts{Width: 34})
-	if !strings.Contains(thoughtDump, "┊ first reasoning") {
-		t.Fatalf("thought missing dotted guide:\n%s", thoughtDump)
+	if !strings.Contains(thoughtDump, "  · first reasoning") || !strings.Contains(thoughtDump, "L ⌄") || strings.Contains(thoughtDump, "◇ thought") {
+		t.Fatalf("collapsed thought format wrong:\n%s", thoughtDump)
 	}
+	var collapsedThought Line
 	for _, l := range thoughtLines {
+		if l.Key == "th:th0" {
+			collapsedThought = l
+		}
 		if w := ansi.StringWidth(l.Text); w > 32 {
 			t.Fatalf("thought/chat line exceeded contentW 32 (%d): %q", w, ansi.Strip(l.Text))
 		}
 		if bg := backgroundSGR(l.Text); len(bg) != 0 {
 			t.Fatalf("thought line emitted background SGR %v", bg)
 		}
+	}
+	if collapsedThought.Lane != LaneTool || collapsedThought.Key != "th:th0" {
+		t.Fatalf("collapsed thought metadata = %+v, want LaneTool + Key th:th0", collapsedThought)
+	}
+	if cell := railCell(th, thoughtLines, 1, false); cell != gutterBlank {
+		t.Fatalf("collapsed thought drew gutter rail %q, want blank", cell)
+	}
+
+	expThoughtDump, expThoughtLines := renderStr(t, thoughtSnap, renderOpts{Width: 34, Expanded: map[string]bool{"th:th0": true}})
+	for _, want := range []string{"  ▾ thought", "⌃", "  │ ", "  ╰ "} {
+		if !strings.Contains(expThoughtDump, want) {
+			t.Fatalf("expanded thought missing %q:\n%s", want, expThoughtDump)
+		}
+	}
+	for _, l := range expThoughtLines {
+		if strings.Contains(l.Text, "│") || strings.Contains(l.Text, "╰") || strings.Contains(l.Text, "▾ thought") {
+			if l.Lane != LaneTool {
+				t.Fatalf("expanded thought row %q got lane %q, want LaneTool", ansi.Strip(l.Text), l.Lane)
+			}
+		}
+		if bg := backgroundSGR(l.Text); len(bg) != 0 {
+			t.Fatalf("expanded thought emitted background SGR %v", bg)
+		}
+	}
+
+	// Single-line thought omits `NL` while keeping `⌄` right-aligned.
+	oneLineThought, _ := renderStr(t, Snapshot{
+		Status:   events.StatusLive,
+		Timeline: []TimelineItem{{Kind: ItemThought, Key: "th1", Agent: "lead", Text: "short thought"}},
+	}, renderOpts{Width: 60})
+	if !strings.Contains(oneLineThought, "  · short thought") || strings.Contains(oneLineThought, "L ⌄") || !strings.Contains(oneLineThought, "⌄") {
+		t.Fatalf("single-line thought format wrong:\n%s", oneLineThought)
 	}
 
 	// 3. Operator echoes right-align delivery badge when wide, fall back cleanly when narrow,
@@ -1008,11 +1082,11 @@ func TestTranscriptRedesignFeatures(t *testing.T) {
 	})
 	for _, want := range []string{
 		"▾ run ×3", "last ✓ 4.2s ⌃",
-		"│  ▸ run  id",
-		"│  ▸ run  whoami",
-		"╰  ▾ run (exec_command) · lead",
-		"   │ command → $ uname -a",
-		"   ╰ raw ⌄",
+		"  │  ✓ run  id",
+		"  │  ✓ run  whoami",
+		"  ╰  ▾ run (exec_command) · lead",
+		"     │ command → $ uname -a",
+		"     ╰ raw ⌄",
 	} {
 		if !strings.Contains(expandedGrp, want) {
 			t.Fatalf("expanded group tree missing %q:\n%s", want, expandedGrp)
@@ -1086,5 +1160,242 @@ func TestTranscriptRedesignFeatures(t *testing.T) {
 	}
 	if got := ansi.Strip(compactCard[0].Text); got != "▌ ▲ HIGH · Verificação client-side-only do segredo  exploit" {
 		t.Fatalf("compact card text = %q", got)
+	}
+}
+
+// Transitioning between prose/thought and tool blocks always inserts a blank row,
+// while consecutive tool rows stay tightly grouped.
+func TestProseThoughtToolBlankSeparation(t *testing.T) {
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemThought, Key: "th0", Agent: "lead", Text: "Planning static analysis."},
+			{Kind: ItemMessage, Key: "m0", Agent: "lead", Text: "Pulling and decompiling now."},
+			{Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "pull_apk", CallID: "c0"},
+			{Kind: ItemTool, Key: "t1", Agent: "lead", Tool: "apk_decompile", CallID: "c1"},
+		},
+		Complete: []CompletedCall{
+			{ToolCall: ToolCall{CallID: "c0", Agent: "lead", Tool: "pull_apk", Args: map[string]any{"package": "com.example"}}, OK: true, Duration: time.Second},
+			{ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "apk_decompile", Args: map[string]any{"path": "/workspace/app.apk"}}, OK: true, Duration: 2 * time.Second},
+		},
+		Partials: map[string]Partial{
+			"lead": {Thought: "Reviewing manifest now."},
+		},
+	}
+	dump, lines := renderStr(t, snap, renderOpts{Width: 90})
+	stripped := make([]string, len(lines))
+	for i, l := range lines {
+		stripped[i] = ansi.Strip(l.Text)
+	}
+	findLine := func(sub string) int {
+		for i, s := range stripped {
+			if strings.Contains(s, sub) {
+				return i
+			}
+		}
+		t.Fatalf("missing %q in:\n%s", sub, dump)
+		return -1
+	}
+	msgIdx := findLine("Pulling and decompiling now.")
+	t0Idx := findLine("pull APK")
+	t1Idx := findLine("decompile APK")
+	tailIdx := findLine("Reviewing manifest now.")
+	if t0Idx != msgIdx+2 || stripped[msgIdx+1] != "" {
+		t.Fatalf("expected blank line between prose and tool block:\n%s", dump)
+	}
+	if t1Idx != t0Idx+1 {
+		t.Fatalf("consecutive tool rows should have no blank line between them:\n%s", dump)
+	}
+	if tailIdx != t1Idx+2 || stripped[t1Idx+1] != "" {
+		t.Fatalf("expected blank line between tool block and trailing partial:\n%s", dump)
+	}
+
+	// Thought directly followed by tool also gets a blank separator.
+	thToolDump, thToolLines := renderStr(t, Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemThought, Key: "th0", Agent: "lead", Text: "Checking directory."},
+			{Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "exec_command", CallID: "c0"},
+		},
+		Complete: []CompletedCall{
+			{ToolCall: ToolCall{CallID: "c0", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "ls"}}, OK: true},
+		},
+	}, renderOpts{Width: 90})
+	if len(thToolLines) < 4 || ansi.Strip(thToolLines[2].Text) != "" {
+		t.Fatalf("expected blank line between thought and tool:\n%s", thToolDump)
+	}
+}
+
+// Consecutive blocks by the same non-operator speaker skip the repeated header
+// and separate turns with a subtle dim hairline; speaker switches or findings
+// restore the header, and blockMemo stays identical to full renders.
+func TestConsecutiveSameAgentHeaderDeduplication(t *testing.T) {
+	st := NewEventState()
+	applyEvents(t, st, 1,
+		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
+		events.NewAgentStarted("lead", "lead", "m"),
+		events.NewAgentStarted("recon", "recon", "m"),
+		events.NewAgentMessage("recon", "first recon turn"),
+		&events.Event{Type: "agent_message", Agent: "control", Text: "notice splits blocks"},
+		events.NewAgentMessage("recon", "second recon turn"),
+		events.NewAgentThought("recon", "third turn thought"),
+		events.NewAgentMessage("recon", "third recon turn"),
+		events.NewFinding(events.FindingRecorded{ID: "v1", Title: "IDOR", Severity: "high", AgentName: "recon"}),
+		events.NewAgentMessage("recon", "post-finding recon turn"),
+	)
+	snap := st.Snapshot()
+	th := newTheme(true)
+	memo := &blockMemo{}
+	opt := renderOpts{Width: 90, ViewAgent: "recon", Expanded: map[string]bool{}}
+
+	full := renderTranscript(snap, th, opt)
+	mo := opt
+	mo.memo = memo
+	memoized := renderTranscript(snap, th, mo)
+	if len(full) != len(memoized) {
+		t.Fatalf("memo lines %d != full %d", len(memoized), len(full))
+	}
+	for i := range full {
+		if full[i] != memoized[i] {
+			t.Fatalf("line %d differs between memo and full: %+v vs %+v", i, memoized[i], full[i])
+		}
+	}
+
+	dump := plainText(full)
+	// First block + post-finding block = 2 speaker headers (the 2nd and 3rd
+	// consecutive turns suppress the repeated header and separate with whitespace).
+	if n := strings.Count(dump, "◷ recon"); n != 2 {
+		t.Fatalf("recon header count = %d, want 2 (initial + after finding card):\n%s", n, dump)
+	}
+	if strings.Contains(dump, strings.Repeat("─", 24)) {
+		t.Fatalf("floating 24-cell hairline should be removed:\n%s", dump)
+	}
+
+	// Toggling a thought fold busts blockMemo cleanly via expandedKey.
+	var thKey string
+	for _, it := range snap.Timeline {
+		if it.Kind == ItemThought {
+			thKey = "th:" + it.Key
+			break
+		}
+	}
+	opt.Expanded[thKey] = true
+	fullExp := renderTranscript(snap, th, opt)
+	moExp := opt
+	moExp.memo = memo
+	memoExp := renderTranscript(snap, th, moExp)
+	if len(fullExp) != len(memoExp) {
+		t.Fatalf("expanded thought memo lines %d != full %d", len(memoExp), len(fullExp))
+	}
+	for i := range fullExp {
+		if fullExp[i] != memoExp[i] {
+			t.Fatalf("expanded line %d differs: %+v vs %+v", i, memoExp[i], fullExp[i])
+		}
+	}
+}
+
+// Rail rows omit the model name when it matches snap.Model and show it when an
+// agent runs a different model.
+func TestRailHidesDefaultModelAndShowsOverrides(t *testing.T) {
+	snap := Snapshot{
+		Model:  "anthropic/claude-haiku-5-5",
+		Status: events.StatusLive,
+		Agents: []AgentState{
+			{Name: "lead", Kind: KindLead, Model: "anthropic/claude-haiku-5-5", ModelShort: "claude-haiku-5-5", State: AgentWorking},
+			{Name: "recon", Kind: KindWorker, ParentID: "lead", Model: "anthropic/claude-haiku-5-5", ModelShort: "claude-haiku-5-5", State: AgentWorking},
+			{Name: "exploit", Kind: KindWorker, ParentID: "lead", Model: "openai/gpt-5-mini", ModelShort: "gpt-5-mini", State: AgentWorking},
+		},
+	}
+	rail := ansi.Strip(strings.Join(renderRail(snap, newTheme(true), renderOpts{RailWidth: 40}), "\n"))
+	if strings.Contains(rail, "claude-haiku-5-5") {
+		t.Fatalf("rail leaked run-default model name:\n%s", rail)
+	}
+	if !strings.Contains(rail, "exploit · gpt-5-mini") {
+		t.Fatalf("rail dropped overriding model name:\n%s", rail)
+	}
+}
+
+func TestHeaderMinimalistLiveAndNonLiveStates(t *testing.T) {
+	th := newTheme(true)
+	base := Snapshot{
+		Target: "android://owasp.mstg.uncrackable3",
+		Model:  "anthropic/claude-haiku-5-5",
+		Status: events.StatusLive,
+		Turns:  4,
+		Agents: []AgentState{{Name: "lead", Kind: KindLead, InputTokens: 300_000, OutputTokens: 31_800}},
+	}
+	liveHdr := ansi.Strip(renderHeader(base, th, renderOpts{Width: 120})[0])
+	if strings.Contains(liveHdr, "live") {
+		t.Fatalf("live header must not display 'live': %q", liveHdr)
+	}
+	if !strings.HasPrefix(liveHdr, "● android://owasp.mstg.uncrackable3") {
+		t.Fatalf("live header prefix = %q, want '● android://owasp.mstg.uncrackable3'", liveHdr)
+	}
+	if !strings.HasSuffix(liveHdr, "claude-haiku-5-5 · 4t · 331.8k") {
+		t.Fatalf("live header telemetry = %q, want 'claude-haiku-5-5 · 4t · 331.8k'", liveHdr)
+	}
+
+	for _, tc := range []struct {
+		status string
+		want   string
+	}{
+		{events.StatusPaused, "● paused  android://owasp.mstg.uncrackable3"},
+		{"interrupted", "● interrupted  android://owasp.mstg.uncrackable3"},
+		{"seizing", "● seizing  android://owasp.mstg.uncrackable3"},
+		{events.StatusStopped, "● stopped  android://owasp.mstg.uncrackable3"},
+		{"completed", "● done  android://owasp.mstg.uncrackable3"},
+		{events.StatusExitedErr, "● error  android://owasp.mstg.uncrackable3"},
+	} {
+		s := base
+		s.Status = tc.status
+		got := ansi.Strip(renderHeader(s, th, renderOpts{Width: 120})[0])
+		if !strings.HasPrefix(got, tc.want) {
+			t.Fatalf("status %q header = %q, want prefix %q", tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestToolRowLeftAlignedStatusAndRightAlignedDuration(t *testing.T) {
+	th := newTheme(true)
+	snap := Snapshot{
+		Status: events.StatusLive,
+		Timeline: []TimelineItem{
+			{Kind: ItemTool, Key: "t0", Agent: "lead", Tool: "apk_decompile", CallID: "c0"},
+			{Kind: ItemTool, Key: "t1", Agent: "lead", Tool: "exec_command", CallID: "c1"},
+		},
+		Complete: []CompletedCall{
+			{
+				ToolCall: ToolCall{CallID: "c0", Agent: "lead", Tool: "apk_decompile", Args: map[string]any{"path": "base.apk"}},
+				OK:       true, Duration: 23200 * time.Millisecond,
+			},
+			{
+				ToolCall: ToolCall{CallID: "c1", Agent: "lead", Tool: "exec_command", Args: map[string]any{"command": "adb shell id"}},
+				OK:       false, Duration: 1400 * time.Millisecond,
+			},
+		},
+	}
+	lines := renderTranscript(snap, th, renderOpts{Width: 80})
+	var okRow, failRow Line
+	for _, l := range lines {
+		switch l.Key {
+		case "t0":
+			okRow = l
+		case "t1":
+			failRow = l
+		}
+	}
+	okPlain := ansi.Strip(okRow.Text)
+	if !strings.HasPrefix(okPlain, "  ✓ decompile APK  base.apk") || !strings.HasSuffix(okPlain, "23.2s") {
+		t.Fatalf("settled OK tool row = %q", okPlain)
+	}
+	if !strings.Contains(okRow.Text, th.styleOK.Render("✓")) {
+		t.Fatalf("settled OK tool row missing green ✓: %q", okRow.Text)
+	}
+	failPlain := ansi.Strip(failRow.Text)
+	if !strings.HasPrefix(failPlain, "  ✗ run  adb shell id") || !strings.HasSuffix(failPlain, "1.4s") {
+		t.Fatalf("settled fail tool row = %q", failPlain)
+	}
+	if !strings.Contains(failRow.Text, th.styleErr.Render("✗")) {
+		t.Fatalf("settled fail tool row missing red ✗: %q", failRow.Text)
 	}
 }

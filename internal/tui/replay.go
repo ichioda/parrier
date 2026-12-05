@@ -135,8 +135,8 @@ func (r *runScreen) onReplayKey(key string) (cmd tea.Cmd, done bool) {
 			r.toggleExpand()
 		}
 		return nil, true
-	case "ctrl+a", "up", "down":
-		return nil, false // rail/selection: the same code a live run uses
+	case "ctrl+a", "ctrl+y", "m", "up", "down":
+		return nil, false // rail/selection/yank/mouse: the same code a live run uses
 	}
 	return nil, true
 }

@@ -86,7 +86,7 @@ func TestStatusTickerShowsLatestAndFades(t *testing.T) {
 	out := strings.Split(stripANSI(r.render()), "\n")
 
 	// Row 0 is the header; row 1 is the integrated ticker rule directly under it.
-	if !strings.Contains(out[0], "● live") {
+	if !strings.HasPrefix(out[0], "● example.com") || strings.Contains(out[0], "● live") {
 		t.Fatalf("row 0 is not the header: %q", out[0])
 	}
 	ticker := out[1]
@@ -104,9 +104,9 @@ func TestStatusTickerShowsLatestAndFades(t *testing.T) {
 		t.Fatalf("ticker faded too early: %q", got)
 	}
 	faded := stripANSI(r.tickerRow(r.tickerAt.Add(tickerFade + time.Second)))
-	if !strings.HasPrefix(faded, "⌁ ─") || strings.Contains(faded, "operator pause requested") ||
-		!strings.Contains(faded, "┬") || !strings.Contains(faded, "! log") {
-		t.Fatalf("ticker after the fade = %q, want bare glyph + rule + ┬ + ! log", faded)
+	if !strings.HasPrefix(faded, "───") || strings.Contains(faded, "⌁") || strings.Contains(faded, "operator pause requested") ||
+		!strings.Contains(faded, "┬") || !strings.HasSuffix(faded, "! log") || len([]rune(faded)) != r.w {
+		t.Fatalf("ticker after the fade = %q, want continuous rule + ┬ + ! log with no stray ⌁", faded)
 	}
 
 	// A newer system message re-arms it, and the row really is clickable.
@@ -369,21 +369,21 @@ func TestToolSequenceGrouping(t *testing.T) {
 	}
 }
 
-// Density: ctrl+t hides durations and role words and reduces a grouped row to one
-// glyph, without losing its key (so it still expands).
+// Density: ctrl+t hides durations and reduces a grouped row to one glyph,
+// without losing its key (so it still expands).
 func TestDensityToggle(t *testing.T) {
 	r := systemRun(t)
 	r.skipReveal()
 	comfortable := stripANSI(r.render())
-	if !strings.Contains(comfortable, "lead · orchestrator") {
-		t.Fatalf("comfortable header lost the role:\n%s", comfortable)
+	if !strings.Contains(comfortable, "◉ lead") || strings.Contains(comfortable, "orchestrator") {
+		t.Fatalf("comfortable header wrong:\n%s", comfortable)
 	}
 
 	r.Update(teaKey("ctrl+t"))
 	if !r.compact {
 		t.Fatal("ctrl+t did not switch to compact")
 	}
-	// The chat header (the rail keeps its own label) drops the role word.
+	// Both modes omit the role word; the header stays glyph + agent name.
 	r.render()
 	head := firstRow(r.lineMeta, func(l Line) bool { return l.Lane == LaneAssistant })
 	if head < 0 {
@@ -451,9 +451,6 @@ func TestDensityToggle(t *testing.T) {
 	r.Update(teaKey("ctrl+t"))
 	if r.compact {
 		t.Fatal("ctrl+t did not switch back")
-	}
-	if !strings.Contains(stripANSI(r.render()), "lead · orchestrator") {
-		t.Fatal("comfortable did not come back")
 	}
 }
 

@@ -244,6 +244,31 @@ func backgroundSGR(s string) []string {
 	return hits
 }
 
+func hasCellBackgroundSGR(s string) bool {
+	for _, m := range sgrSeq.FindAllStringSubmatch(s, -1) {
+		parts := strings.Split(m[1], ";")
+		for i := 0; i < len(parts); i++ {
+			p := parts[i]
+			if p == "38" || p == "48" {
+				if p == "48" {
+					return true
+				}
+				if i+1 < len(parts) && parts[i+1] == "2" {
+					i += 4
+				} else if i+1 < len(parts) && parts[i+1] == "5" {
+					i += 2
+				}
+				continue
+			}
+			if p == "49" || (len(p) == 2 && p[0] == '4' && p[1] != '9') ||
+				(len(p) == 3 && p[0] == '1' && p[1] == '0' && p[2] >= '0' && p[2] <= '7') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Foreground-only is a law, not a preference: no rendered frame may fill a cell
 // or reverse video. The one exemption is the terminal caret, which bubbletea
 // draws as a reverse cell inside the prompt box — the OS cursor, not our fill.
@@ -252,10 +277,10 @@ func TestForegroundOnly(t *testing.T) {
 		t.Fatalf("the scanner is blind: %v", got)
 	}
 
-	// caretOnly splits a frame into "fills outside a prompt box" (never allowed)
+	// caretOnly splits a frame into "fills outside a prompt caret" (never allowed)
 	// and "caret cells inside one" (the terminal caret).
-	caretOnly := func(name, dump string) (violations, carets []string) {
-		for _, line := range strings.Split(dump, "\n") {
+	caretOnly := func(name, dump string, promptRect *hitRect) (violations, carets []string) {
+		for y, line := range strings.Split(dump, "\n") {
 			hits := backgroundSGR(line)
 			if len(hits) == 0 {
 				continue
@@ -274,6 +299,21 @@ func TestForegroundOnly(t *testing.T) {
 			if bitmap {
 				continue
 			}
+			if promptRect != nil {
+				if y < promptRect.y || y >= promptRect.y+promptRect.h {
+					violations = append(violations, name+": "+line)
+					continue
+				}
+				// Borderless composer must emit ONLY the OS caret (SGR 7),
+				// never a background color fill (40-49, 100-107, 48).
+				for _, h := range hits {
+					if hasCellBackgroundSGR(h) {
+						violations = append(violations, name+" (non-caret bg): "+line)
+					}
+				}
+				carets = append(carets, hits...)
+				continue
+			}
 			if !strings.Contains(line, "│") && !strings.Contains(line, "╭") && !strings.Contains(line, "╰") {
 				violations = append(violations, name+": "+line)
 				continue
@@ -283,8 +323,12 @@ func TestForegroundOnly(t *testing.T) {
 		return violations, carets
 	}
 
-	frames := map[string]string{}
-	frames["welcome"] = newModel(t.TempDir()).View().Content
+	type frameCheck struct {
+		dump   string
+		prompt *hitRect
+	}
+	frames := map[string]frameCheck{}
+	frames["welcome"] = frameCheck{dump: newModel(t.TempDir()).View().Content}
 
 	r := runningFixture(t, 120, 34,
 		events.NewRunStarted("run-x", "example.com", "m", "high", 0),
@@ -295,7 +339,12 @@ func TestForegroundOnly(t *testing.T) {
 		events.NewFinding(events.FindingRecorded{ID: "v1", Title: "pinning bypassed", Severity: "critical", AgentName: "lead"}),
 	)
 	r.render()
-	frames["running"] = r.render()
+	runningDump := r.render()
+	pr1, ok := r.hits.find(hitPrompt)
+	if !ok {
+		t.Fatal("running frame missing hitPrompt")
+	}
+	frames["running"] = frameCheck{dump: runningDump, prompt: &pr1}
 	for i, k := range r.lineKeys {
 		if k != "" {
 			r.focusLine = i
@@ -306,23 +355,33 @@ func TestForegroundOnly(t *testing.T) {
 	}
 	// The finding flash is the one row that repaints wholesale.
 	r.flashKey = r.lastItemKey
-	frames["running-expanded"] = r.render()
+	expDump := r.render()
+	pr2, ok := r.hits.find(hitPrompt)
+	if !ok {
+		t.Fatal("running-expanded frame missing hitPrompt")
+	}
+	frames["running-expanded"] = frameCheck{dump: expDump, prompt: &pr2}
 
 	keyed := runningFixture(t, 120, 30, liveEvents()...)
 	keyed.Update(teaKey("?"))
-	frames["keymap"] = keyed.render()
+	frames["keymap"] = frameCheck{dump: keyed.render()}
 
 	// The two slice-2 panels are dim foreground + borders, never a fill.
 	drawn := runningFixture(t, 120, 30, liveEvents()...)
 	drawn.Update(teaKey("!"))
-	frames["drawer"] = drawn.render()
+	frames["drawer"] = frameCheck{dump: drawn.render()}
 	compact := runningFixture(t, 120, 30, liveEvents()...)
 	compact.Update(teaKey("ctrl+t"))
-	frames["compact"] = compact.render()
+	compDump := compact.render()
+	pr3, ok := compact.hits.find(hitPrompt)
+	if !ok {
+		t.Fatal("compact frame missing hitPrompt")
+	}
+	frames["compact"] = frameCheck{dump: compDump, prompt: &pr3}
 
 	var carets int
-	for name, dump := range frames {
-		violations, found := caretOnly(name, dump)
+	for name, fc := range frames {
+		violations, found := caretOnly(name, fc.dump, fc.prompt)
 		if len(violations) > 0 {
 			t.Fatalf("%s fills a cell:\n%s", name, strings.Join(violations, "\n"))
 		}

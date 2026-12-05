@@ -55,10 +55,10 @@ func TestRunModeDefaultsToFullAuto(t *testing.T) {
 	}
 }
 
-func TestRenderHeaderShowsFullAuto(t *testing.T) {
+func TestRenderHeaderOmitsFullAutoBadge(t *testing.T) {
 	out := stripANSI(strings.Join(renderHeader(Snapshot{}, newTheme(true), renderOpts{Width: 120, Auto: true}), ""))
-	if !strings.Contains(out, "full auto") {
-		t.Fatalf("auto run header must say full auto:\n%s", out)
+	if strings.Contains(out, "full auto") {
+		t.Fatalf("header must omit noisy full auto badge:\n%s", out)
 	}
 }
 

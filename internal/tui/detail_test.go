@@ -298,4 +298,22 @@ func TestDetailTabBarFitsAt34ColsAndPinsNowOnlyWhenScrolled(t *testing.T) {
 	if !strings.Contains(ansi.Strip(scrolledMenu[2].text), "▶ now: active step one") {
 		t.Fatalf("scrolled menu must pin ▶ now: %q", ansi.Strip(scrolledMenu[2].text))
 	}
+	for _, menu := range [][]railLine{topMenu, scrolledMenu} {
+		for _, l := range menu {
+			s := ansi.Strip(l.text)
+			if strings.Contains(s, "tab ·") || strings.Contains(s, "[ ] tabs") || strings.Contains(s, "o open") || strings.Contains(s, "↑↓ move") {
+				t.Fatalf("detail menu must not draw floating key hints: %q", s)
+			}
+		}
+	}
+	if bg := backgroundSGR(topMenu[0].text + topMenu[1].text); len(bg) != 0 {
+		t.Fatalf("detail tab bar emitted background SGR: %v", bg)
+	}
+	if !strings.Contains(topMenu[0].text, "\x1b[") || !strings.Contains(topMenu[0].text, "4") {
+		t.Fatalf("active detail tab missing underline SGR: %q", topMenu[0].text)
+	}
+	rule := ansi.Strip(topMenu[1].text)
+	if rule != strings.Repeat("─", 34) {
+		t.Fatalf("detail tab separator = %q, want clean dim rule", rule)
+	}
 }
