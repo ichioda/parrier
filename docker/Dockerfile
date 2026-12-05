@@ -37,6 +37,19 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /out/parrier-dockerproxy ./cmd/parrier-dockerproxy
 
+# Bundle frodo (local offline Frida CodeShare/API MCP server + SQLite DB).
+FROM ${GO_IMAGE} AS build-frodo
+ARG FRODO_REPO=https://github.com/ichioda/frodo.git
+ARG FRODO_REF=master
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    git clone --depth 1 --branch "${FRODO_REF}" "${FRODO_REPO}" /frodo \
+ && mkdir -p /out \
+ && cd /frodo \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/frodo ./cmd/frodo \
+ && cp /frodo/api/frodo.db /out/frodo.db \
+ && test -s /out/frodo.db
+
 # The CLI binary used by Parrier to drive the host daemon through the proxy.
 FROM ${DOCKER_CLI_IMAGE} AS dockercli
 
@@ -60,8 +73,12 @@ RUN apt-get update \
  && /opt/venv/bin/pip install --no-cache-dir hermes-dec==0.1.8 frida==${FRIDA_VERSION}
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=frida-agent /agent/node_modules /opt/parrier/frida-agent/node_modules
+COPY --from=build-frodo /out/frodo /usr/local/bin/frodo
+COPY --from=build-frodo /out/frodo.db /opt/parrier/frodo.db
 ENV PATH=/opt/venv/bin:/usr/local/go/bin:/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    PARRIER_FRIDA_AGENT_SEED=/opt/parrier/frida-agent
+    PARRIER_FRIDA_AGENT_SEED=/opt/parrier/frida-agent \
+    PARRIER_FRODO_BIN=/usr/local/bin/frodo \
+    PARRIER_FRODO_DB=/opt/parrier/frodo.db
 
 # The proxy image is the binary alone. It mounts the Docker socket at run time.
 FROM scratch AS docker-proxy
@@ -86,8 +103,11 @@ RUN apt-get update \
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build-parrier /out/parrier /usr/local/bin/parrier
 COPY --from=frida-agent /agent/node_modules /opt/parrier/frida-agent/node_modules
+COPY --from=build-frodo /out/frodo /usr/local/bin/frodo
+COPY --from=build-frodo /out/frodo.db /opt/parrier/frodo.db
 COPY skills /opt/parrier/skills
 RUN docker --version && parrier --version && adb version >/dev/null \
+ && frodo help >/dev/null && test -s /opt/parrier/frodo.db \
  && test "$(/opt/venv/bin/python -c 'import frida; print(frida.__version__)')" = "${FRIDA_VERSION}"
 ENV PATH=/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/home/parrier \
@@ -96,6 +116,8 @@ ENV PATH=/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
     PARRIER_PROVIDERS_PATH=/home/parrier/.parrier/providers.json \
     PARRIER_PROXY_POOL=/home/parrier/.parrier/proxies.json \
     PARRIER_FRIDA_AGENT_SEED=/opt/parrier/frida-agent \
+    PARRIER_FRODO_BIN=/usr/local/bin/frodo \
+    PARRIER_FRODO_DB=/opt/parrier/frodo.db \
     COLORTERM=truecolor \
     DOCKER_HOST=tcp://docker-proxy:2375 \
     GIT_CONFIG_COUNT=1 \
