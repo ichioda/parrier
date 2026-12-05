@@ -144,6 +144,12 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 			obj = pick("target")
 		}
 		return "frida script", obj
+	case "frida_search":
+		return "search frida", quoted(pick("query"))
+	case "frida_api_doc":
+		return "frida doc", pick("name")
+	case "frida_get_script":
+		return "read frida script", pick("id")
 	}
 	if rest, ok := strings.CutPrefix(name, "frida_"); ok {
 		return "frida " + strings.ReplaceAll(rest, "_", " "), pick("package", "target", "pattern")
