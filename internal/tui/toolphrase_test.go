@@ -16,6 +16,12 @@ func TestToolPhrase(t *testing.T) {
 		verb, obj string
 	}{
 		{"exec_command", map[string]any{"command": "nmap   -sV\n10.0.0.5"}, "run", "nmap -sV 10.0.0.5"},
+		{"exec_command", map[string]any{"command": "cd /workspace && mkdir -p native && ls"}, "run", "mkdir -p native && ls"},
+		{"exec_command", map[string]any{"command": "cd /workspace; id -a"}, "run", "id -a"},
+		{"exec_command", map[string]any{"command": "cd /workspace/app/src && grep -rn secret ."}, "run", "grep -rn secret ."},
+		{"exec_command", map[string]any{"command": `cd "/workspace/sub dir" && ls`}, "run", "ls"},
+		{"exec_command", map[string]any{"command": "cd /workspace"}, "run", "cd /workspace"},
+		{"exec_command", map[string]any{"command": "cd /etc && ls"}, "run", "cd /etc && ls"},
 		{"http_request", map[string]any{"method": "post", "url": "https://x.test/login"}, "POST", "https://x.test/login"},
 		{"http_request", map[string]any{"url": "https://x.test/"}, "GET", "https://x.test/"},
 		{"browser", map[string]any{"args": []any{"open", "https://target"}}, "browse", "open https://target"},

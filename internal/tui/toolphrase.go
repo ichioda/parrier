@@ -2,10 +2,23 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 )
+
+var workspacePrefixRe = regexp.MustCompile(`^(?:cd\s+(?:"/workspace(?:/[^"]*)?"|'/workspace(?:/[^']*)?'|/workspace(?:/[^;&\s]*)?)\s*(?:&&|;)\s*)+`)
+
+// cleanShellCommand drops boilerplate leading `cd /workspace ... &&` or `;`
+// prefixes so tool rows highlight the actual command being executed.
+func cleanShellCommand(cmd string) string {
+	stripped := strings.TrimSpace(workspacePrefixRe.ReplaceAllString(cmd, ""))
+	if stripped == "" {
+		return cmd
+	}
+	return stripped
+}
 
 // toolPhrase turns a tool call into what a person would say it did: a short
 // verb and the one argument it acted on ("run" + the command, "GET" + the URL).
@@ -22,7 +35,7 @@ func toolPhrase(name string, args map[string]any) (verb, object string) {
 	}
 	switch name {
 	case "exec_command":
-		return "run", pick("command", "cmd")
+		return "run", cleanShellCommand(pick("command", "cmd"))
 	case "session_start":
 		return "open shell", pick("command")
 	case "session_send":
@@ -230,11 +243,11 @@ func browserArgs(v any) string {
 	return strings.Join(kept, " ")
 }
 
-// toolTitle is the styled phrase for a row: the verb in the body color, the
-// object dim and masked, cut to fit `room` cells. Empty object = verb alone.
+// toolTitle is the styled phrase for a row: the verb bold in the body color,
+// the object dim and masked, cut to fit `room` cells. Empty object = verb alone.
 func toolTitle(th theme, name string, args map[string]any, room int) string {
 	verb, object := toolPhrase(name, args)
-	out := th.body.Render(verb)
+	out := th.body.Bold(true).Render(verb)
 	if object = maskSecrets(object); object != "" {
 		if left := room - ansi.StringWidth(verb) - 2; left >= 6 {
 			out += "  " + th.dim.Render(ansi.Truncate(object, left, "…"))
