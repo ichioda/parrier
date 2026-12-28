@@ -68,7 +68,7 @@ for (const page of pages) {
 // copy them in so Astro can optimize them.
 const brandRoot = resolve(here, '../src/assets/brand');
 await mkdir(brandRoot, { recursive: true });
-for (const name of ['banner.png', 'logo.png', 'home.png']) {
+for (const name of ['logo.png', 'home.png']) {
 	await copyFile(resolve(here, '../../../assets', name), resolve(brandRoot, name));
 	console.log(`copied assets/${name} -> src/assets/brand/${name}`);
 }
